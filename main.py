@@ -751,7 +751,7 @@ def create_project(request: Request, payload: NamedWorkspacePayload):
     return build_app_payload(user)
 
 
-@app.patch("/api/workspace/projects/{project_id}")
+@app.put("/api/workspace/projects/{project_id}")
 def rename_project(request: Request, project_id: str, payload: NamedWorkspacePayload):
     user = get_current_user(request)
     workspace = get_workspace_state_for_user(user)
@@ -804,7 +804,7 @@ def create_conversation(request: Request, project_id: str, payload: NamedWorkspa
     return build_app_payload(user)
 
 
-@app.patch("/api/workspace/conversations/{conversation_id}")
+@app.put("/api/workspace/conversations/{conversation_id}")
 def rename_conversation(request: Request, conversation_id: str, payload: NamedWorkspacePayload):
     user = get_current_user(request)
     workspace = get_workspace_state_for_user(user)

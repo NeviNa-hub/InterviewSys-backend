@@ -102,7 +102,7 @@ def build_platform_router(get_current_user: Callable[..., dict[str, Any]]) -> AP
         current = actor(request, {"interviewer", "admin"})
         return {"users": list_users(current)}
 
-    @router.patch("/users/{user_id}/role")
+    @router.put("/users/{user_id}/role")
     def platform_update_role(request: Request, user_id: int, payload: RolePayload):
         # 修改用户角色是高权限操作，只允许 admin。
         actor(request, {"admin"})
