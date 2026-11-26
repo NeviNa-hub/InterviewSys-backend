@@ -1,0 +1,62 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyd
+*.pyo
+*.log
+
+# Virtual environments
+.venv/
+venv/
+env/
+ENV/
+
+# IDE
+.idea/
+.vscode/
+
+# Streamlit
+.streamlit/
+
+# Environment variables
+.env
+.env.*
+!.env.example
+
+# Build / distribution
+build/
+dist/
+*.egg-info/
+frontend/node_modules/
+frontend/dist/
+
+# Test / cache
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Notebook
+.ipynb_checkpoints/
+
+# Local data and generated artifacts
+# 按需保留，如果你希望将部分样例数据上传到 GitHub，可以手动取消注释
+# data/user_histories/
+# data/external/
+# data/vectorstore/
+# chroma/
+# db/
+logs/
+data/uploaded_knowledge/
+data/uploaded_resumes/
+chroma_db/
+
+# OS files
+Thumbs.db
+.DS_Store
+
+data/*.db*
+data/user_histories/
+data/external/
+data/vectorstore/
