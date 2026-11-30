@@ -4,9 +4,9 @@ After=network.target
 
 [Service]
 User=interviewsys
-WorkingDirectory=/srv/interviewsys
-EnvironmentFile=/srv/interviewsys/.env
-ExecStart=/srv/interviewsys/.venv/bin/uvicorn main:app --host 127.0.0.1 --port 8080
+WorkingDirectory=/home/NBN/NBN/agent/InterviewSys-backend
+EnvironmentFile=/home/NBN/NBN/agent/InterviewSys-backend/.env
+ExecStart=/home/NBN/NBN/agent/InterviewSys-backend/.interviewVenv/bin/python -m uvicorn main:app --host 127.0.0.1 --port 8080
 Restart=on-failure
 
 [Install]

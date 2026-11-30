@@ -140,31 +140,62 @@
 
 ## 环境与启动
 
-以下以 Linux 服务器为例，在后端仓库根目录执行。
+以下命令在 Linux 服务器执行。虚拟环境目录为项目内的 `.interviewVenv`。
 
-**首次准备**
+### 首次准备
+
+已有虚拟环境时跳过创建步骤。已有 .env 时保留原配置。
 
 ```bash
 python3 -m venv .interviewVenv
 source .interviewVenv/bin/activate
 python -m pip install -r requirements.txt
-cp .env.example .env
+test -f .env || cp .env.example .env
 ```
 
-编辑 `.env`，填写实际服务提供商的 `DEEPSEEK_API_KEY` 和 `EMBEDDING_API_KEY`，核对两组模型名和 API 地址。默认 `ENABLE_PLATFORM_DB=false`，基础数据使用 SQLite 和 JSON。需要 MySQL 平台数据时，先创建数据库，配置 `DATABASE_URL` 和 `ENABLE_PLATFORM_DB=true`，再执行 `alembic upgrade head`。启用 Redis 时配置可用的 `REDIS_URL`。
+编辑 `.env`，填写 `DEEPSEEK_API_KEY` 和 `EMBEDDING_API_KEY`，核对对应的模型名和 API 地址。默认 `ENABLE_PLATFORM_DB=false`，基础数据使用 SQLite 和 JSON。启用 MySQL 时，先创建数据库，配置 `DATABASE_URL` 和 `ENABLE_PLATFORM_DB=true`，再执行 `.interviewVenv/bin/alembic upgrade head`。使用 Redis 时配置可用的 `REDIS_URL`。
 
-在服务器上更新代码，执行：git pull --ff-only
-
-**启动服务**
+### 手动启动与排查
 
 ```bash
-.venv/bin/uvicorn main:app --host 127.0.0.1 --port 8080
+source .interviewVenv/bin/activate
+python -m uvicorn main:app --host 127.0.0.1 --port 8080
 ```
 
-后续启动直接执行同一条命令。服务器本机访问 `http://127.0.0.1:8080/api/health` 检查服务，访问 `/docs` 查看接口。
+Uvicorn 在当前终端前台运行，日志直接显示在终端，按 Ctrl+C 停止。适合首次检查配置和排查问题。另开终端执行 `curl -f http://127.0.0.1:8080/api/health` 检查健康状态，接口文档位于 `http://127.0.0.1:8080/docs`。
 
-**正式部署**
+### 后续手动启动与停止
 
-使用 [systemd 服务样例](deploy/systemd/interviewsys-api.service.example) 管理进程，使用 [Nginx 网关样例](deploy/nginx/interviewsys.conf.example) 转发 `/api/`。按实际情况调整服务账户、仓库目录、域名和监听端口。安装配置后执行 `systemctl daemon-reload`、`systemctl enable --now interviewsys-api`，并在 `nginx -t` 通过后重载 Nginx。此后更新代码可执行 `systemctl restart interviewsys-api`。
+每次运行时进入项目目录，执行上面的 Uvicorn 命令即可。虚拟环境通过完整路径调用，无需先 activate。退出 SSH 或关闭终端可能使前台服务停止，需要再次手动启动。
 
-网关样例仅提供 API。前端如部署在同一站点，需要另外配置静态文件目录。部署完成后，从前端所在机器访问网关的 `/api/health` 核对连通性。
+更新代码后，先在原终端按 Ctrl+C 停止进程，再执行以下命令并重新启动。
+
+```bash
+git pull --ff-only
+# requirements.txt 有变化时执行
+source .interviewVenv/bin/activate
+python -m pip install -r requirements.txt
+python -m uvicorn main:app --host 127.0.0.1 --port 8080
+```
+
+前端远程访问仍需网关转发 /api 到此服务。服务器上配好 Nginx 后，手动重启 Uvicorn 时可继续使用同一网关地址。
+
+systemd 是可选的进程管理方式，需要开机启动或自动重启时再使用 deploy 中的样例。
+
+### 正式部署
+
+正式部署同样运行 Uvicorn，但由 systemd 管理进程，提供开机启动、退出后重启和集中日志。Nginx 提供浏览器可访问的网关，并把 /api/ 请求转发到服务器内部的 8080 端口。
+
+1. 安装 [systemd 服务样例](deploy/systemd/interviewsys-api.service.example)。样例已填写当前项目路径和虚拟环境，安装前将 `User=interviewsys` 替换为服务器上实际用于运行服务的账户，并确认该账户能读取代码和 .env、写入数据与日志目录。
+2. 如果此前手动运行了 Uvicorn，先在对应终端按 Ctrl+C 释放 8080 端口，再安装并启动服务。
+
+```bash
+sudo cp deploy/systemd/interviewsys-api.service.example /etc/systemd/system/interviewsys-api.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now interviewsys-api
+sudo systemctl status interviewsys-api --no-pager
+curl -f http://127.0.0.1:8080/api/health
+```
+
+3. 按服务器的 Nginx 配置目录安装 [网关样例](deploy/nginx/interviewsys.conf.example)，修改域名和监听端口。多个项目共用服务器时，为面试系统分配独立域名或端口。通过 `sudo nginx -t` 检查配置后，执行 `sudo systemctl reload nginx`。
+4. 从前端所在电脑访问实际网关的 `/api/health`，确认返回成功。将该网关地址填写到前端的 `INTERVIEW_API_TARGET`。Nginx 样例提供 API 网关，静态前端部署还需配置 dist 目录和路由回退。
