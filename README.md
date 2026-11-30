@@ -145,13 +145,15 @@
 **首次准备**
 
 ```bash
-python3 -m venv .venv
-source .venv/bin/activate
+python3 -m venv .interviewVenv
+source .interviewVenv/bin/activate
 python -m pip install -r requirements.txt
 cp .env.example .env
 ```
 
 编辑 `.env`，填写实际服务提供商的 `DEEPSEEK_API_KEY` 和 `EMBEDDING_API_KEY`，核对两组模型名和 API 地址。默认 `ENABLE_PLATFORM_DB=false`，基础数据使用 SQLite 和 JSON。需要 MySQL 平台数据时，先创建数据库，配置 `DATABASE_URL` 和 `ENABLE_PLATFORM_DB=true`，再执行 `alembic upgrade head`。启用 Redis 时配置可用的 `REDIS_URL`。
+
+在服务器上更新代码，执行：git pull --ff-only
 
 **启动服务**
 
