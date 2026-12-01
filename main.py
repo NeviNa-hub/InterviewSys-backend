@@ -1250,6 +1250,7 @@ async def qa_chat_stream(request: Request, payload: QaMessagePayload):
     candidate_state = load_candidate_state_for_user(user)
     action = (payload.action or "send").strip().lower()
     profile = ensure_platform_user(user)
+    resume_prefix = ""
     tool_context = {
         "user_id": user["email"],
         "organization_id": profile.get("organization_id"),
@@ -1264,6 +1265,8 @@ async def qa_chat_stream(request: Request, payload: QaMessagePayload):
         model_history = candidate_state["qa_history"]
     else:
         candidate_state["qa_history"], original_message, partial_reply = get_retry_context(candidate_state.get("qa_history", []))
+        if action == "resume":
+            resume_prefix = payload.partial_reply.strip() or partial_reply.strip()
         message = original_message if action == "retry" else build_resume_message(original_message, partial_reply, payload.partial_reply)
         model_history = candidate_state["qa_history"] if action == "retry" else candidate_state["qa_history"][:-1]
 
@@ -1314,7 +1317,7 @@ async def qa_chat_stream(request: Request, payload: QaMessagePayload):
                 # chunk 事件是真正展示在 AI 气泡里的文本增量。
                 yield to_stream_line({"type": "chunk", "content": chunk})
 
-            final_text = streamed_text or "这次回复在生成过程中被中断了。"
+            final_text = (resume_prefix + streamed_text) or "这次回复在生成过程中被中断了。"
             candidate_state["qa_history"].append({"role": "assistant", "content": final_text, "status": status})
             # 流式结束后再持久化完整 assistant 回复。
             # 这样刷新页面后，问答历史不会丢失。
@@ -1400,6 +1403,7 @@ async def interview_message_stream(request: Request, payload: InterviewMessagePa
     ensure_interview_started(candidate_state)
 
     action = (payload.action or "send").strip().lower()
+    resume_prefix = ""
     if action == "send":
         message = payload.message.strip()
         if not message:
@@ -1409,6 +1413,8 @@ async def interview_message_stream(request: Request, payload: InterviewMessagePa
         model_state = candidate_state.get("interview_state", {})
     else:
         candidate_state["interview_history"], original_message, partial_reply = get_retry_context(candidate_state.get("interview_history", []))
+        if action == "resume":
+            resume_prefix = payload.partial_reply.strip() or partial_reply.strip()
         message = original_message if action == "retry" else build_resume_message(original_message, partial_reply, payload.partial_reply)
         model_history = candidate_state["interview_history"]
         model_state = candidate_state.get("interview_state", {})
@@ -1423,7 +1429,7 @@ async def interview_message_stream(request: Request, payload: InterviewMessagePa
             "interview_turn",
             profile.get("platform_user_id", profile.get("id")),
             profile.get("organization_id"),
-            {"message": message[:500], "action": action},
+            {"message": message[:500], "action": action, "conversation_id": candidate_state.get("conversation_id"), "resume_prefix": resume_prefix},
         )
         candidate_state["pending_run_id"] = run_id
         # 先把 pending_run_id 持久化，防止前端连接断开后找不回本次运行。
@@ -1507,7 +1513,8 @@ async def interview_message_stream(request: Request, payload: InterviewMessagePa
                     streamed_text += chunk
                     yield to_stream_line({"type": "token", "run_id": run_id, "node": "interview_agent", "content": chunk})
 
-            final_text = reply if status == "done" else (streamed_text or "这轮回复在生成过程中被中断了。")
+            final_text = resume_prefix + (reply if status == "done" else streamed_text)
+            final_text = final_text or "这轮回复在生成过程中被中断了。"
             # 生成完成后，把 Agent 返回的新状态写回 candidate_state。
             # 这里会影响：面试分数、是否结束、已问问题、报告生成依据等。
             candidate_state["interview_state"] = next_state
@@ -1584,6 +1591,14 @@ def recover_interview_run(request: Request, run_id: str):
         raise HTTPException(status_code=409, detail="运行结果中没有可恢复的回复。")
 
     candidate_state = load_candidate_state_for_user(user)
+    run_input = run.get("input") or {}
+    run_conversation_id = run_input.get("conversation_id")
+    if run_conversation_id and run_conversation_id != candidate_state.get("conversation_id"):
+        raise HTTPException(status_code=409, detail="请切换到原会话后恢复该运行。")
+    if not run_conversation_id and candidate_state.get("pending_run_id") != run_id:
+        raise HTTPException(status_code=409, detail="当前会话没有待恢复的运行。")
+    if run_input.get("action") == "resume":
+        reply = str(run_input.get("resume_prefix") or "") + reply
     history = candidate_state.get("interview_history", [])
     recovered_message = {"role": "assistant", "content": reply, "status": "done"}
     if history and history[-1].get("role") == "assistant" and history[-1].get("status") in {"generating", "interrupted"}:
