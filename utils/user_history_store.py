@@ -187,7 +187,11 @@ def load_user_state(user_id: str) -> dict[str, Any]:
     # 从磁盘读取当前用户的完整工作台状态。
     file_path = _get_user_file(user_id)
     if not os.path.exists(file_path):
-        return create_default_workspace_state()
+        # 首次访问必须立即落盘：否则每次请求都会生成新的随机会话 ID，
+        # 前端再拿上一版 ID 调用 activate/pin/新建会话等接口时就会 404。
+        workspace = create_default_workspace_state()
+        save_user_state(user_id, workspace)
+        return workspace
 
     with open(file_path, "r", encoding="utf-8") as file:
         raw_state = json.load(file)
