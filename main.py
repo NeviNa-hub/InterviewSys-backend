@@ -270,6 +270,7 @@ def load_candidate_state_for_user(user: dict[str, Any]) -> dict[str, Any]:
     project = get_active_project(workspace)
     # 没有任何项目/会话时返回空 candidate，由前端引导用户新建项目。
     if not project or not conversation:
+        empty_state = create_empty_candidate_state()
         return {
             "user_id": storage_key,
             "display_name": user["display_name"],
@@ -283,6 +284,22 @@ def load_candidate_state_for_user(user: dict[str, Any]) -> dict[str, Any]:
             "conversation_id": "",
             "conversation_name": "",
             "conversation_preferred_mode": "qa",
+            **empty_state,
+        }
+    state = resolve_candidate_state(project, conversation)
+    return {
+        "user_id": storage_key,
+        "display_name": user["display_name"],
+        "email": user["email"],
+        "project_id": project["id"],
+        "project_name": project["name"],
+        "project_role_name": project.get("role_name") or UNSET_ROLE_NAME,
+        "project_company": project.get("company", ""),
+        "project_city": project.get("city", ""),
+        "project_jd_text": project.get("jd_text", ""),
+        "conversation_id": conversation["id"],
+        "conversation_name": conversation["name"],
+        "conversation_preferred_mode": conversation.get("preferred_mode", "qa"),
         **state,
     }
 
