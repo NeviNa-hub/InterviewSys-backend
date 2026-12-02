@@ -82,7 +82,8 @@ class InterviewRoleManager:
     }
 
     def normalize_role(self, role: str) -> str:
-        text = (role or "").strip()
+        # 去掉所有空白字符，统一处理 "Agent开发" vs "Agent 开发" 这类差异
+        text = "".join((role or "").split()).strip()
         if not text:
             return self.DEFAULT_ROLE
         return text
@@ -126,9 +127,9 @@ class InterviewRoleManager:
         }
 
     def get_role_profile(self, role: str) -> Dict:
-        normalized = self.normalize_role(role)
+        normalized = self.normalize_role(role).lower()
         for key, profile in self.ROLE_PROFILES.items():
-            if key in normalized:
+            if key.lower() in normalized:
                 return profile
         logger.info(f"[InterviewRoleManager] 未命中预设岗位，使用通用岗位：{normalized}")
         return self.ROLE_PROFILES[self.DEFAULT_ROLE]

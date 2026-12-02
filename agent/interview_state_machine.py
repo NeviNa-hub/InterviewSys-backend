@@ -63,12 +63,12 @@ class InterviewStateMachine:
         if not is_followup:
             state["followup_count"] = 0
             state["poor_answer_count"] = 0
-            state["current_question_index"] = int(state.get("current_question_index", 0)) + 1
+            state["current_question_index"] = int(state.get("current_question_index") or 0) + 1
         return state
 
     def mark_answered(self, state: Dict) -> Dict:
         state = self.ensure_state(state)
-        state["turn_count"] = int(state.get("turn_count", 0)) + 1
+        state["turn_count"] = int(state.get("turn_count") or 0) + 1
         state["awaiting_answer"] = False
         return state
 
@@ -91,9 +91,9 @@ class InterviewStateMachine:
         if decision.intent in {"ask_hint", "chat_interrupt", "out_of_scope"} or decision.should_give_hint:
             return InterviewStateDecision(action="hint", reply_mode="hint", should_record_hint=True, reason=decision.reason or "需要提示")
 
-        current_followups = int(state.get("followup_count", 0))
+        current_followups = int(state.get("followup_count") or 0)
         latest_score = float(state.get("latest_score", 0.0) or 0.0)
-        poor_answer_count = int(state.get("poor_answer_count", 0))
+        poor_answer_count = int(state.get("poor_answer_count") or 0)
 
         if current_followups >= self.max_followups_per_question:
             state["followup_count"] = 0

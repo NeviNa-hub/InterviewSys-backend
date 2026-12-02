@@ -244,7 +244,7 @@ class LangGraphInterviewCoordinator:
         started = self._emit(state, "node_started", "evidence_judge", "正在检查证据相关性与充分性")
         query = state.get("current_question") or state.get("user_input") or state.get("role", "")
         judgement = self.evidence_judge.judge(query, state.get("evidence", []))
-        retry_count = int(state.get("evidence_retry_count", 0))
+        retry_count = int(state.get("evidence_retry_count") or 0)
         should_retry = not judgement["sufficient"] and retry_count < 1
         business_state = state["business_state"]
         business_state["multi_agent"]["last_evidence"] = state.get("evidence", [])
@@ -374,7 +374,7 @@ class LangGraphInterviewCoordinator:
             for item in evidence
         ]
         report = self.report_agent.generate(
-            final_score=int(state.get("final_score", 0)),
+            final_score=int(state.get("final_score") or 0),
             interview_history=state.get("history", []),
             interview_questions=state.get("interview_questions", []),
             interview_state=business_state,
