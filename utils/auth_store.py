@@ -7,11 +7,19 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from utils.path_tool import get_abs_path
+from infrastructure.cache import response_cache
 from infrastructure.database import platform_database_enabled
+from infrastructure.settings import platform_settings
 
 
 DB_PATH = get_abs_path("data/app.db")
 SESSION_EXPIRE_DAYS = 7
+
+
+def _session_cache_key(token: str) -> str:
+    # 使用 token 摘要做 key，避免明文会话令牌出现在 Redis key/监控里。
+    digest = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    return f"session:{digest}"
 
 
 def _get_connection() -> sqlite3.Connection:
@@ -162,6 +170,8 @@ def delete_session(token: str) -> None:
     # 退出登录的本质就是删掉对应的会话记录。
     if not token:
         return
+    if response_cache.redis_enabled:
+        response_cache.delete(_session_cache_key(token))
     if platform_database_enabled():
         from infrastructure.postgres_auth import delete_session as pg_delete_session
 
@@ -175,30 +185,44 @@ def get_user_by_session(token: str) -> dict[str, Any] | None:
     # 根据浏览器 Cookie 里的 session_token 反查当前用户。
     if not token:
         return None
+    # Redis 可用时短暂缓存登录态，减少高频接口重复查库。
+    # 只在 Redis 模式下启用：进程内缓存无法在多个 worker 间同步失效。
+    cache_enabled = response_cache.redis_enabled
+    cache_key = _session_cache_key(token) if cache_enabled else ""
+    if cache_enabled:
+        cached = response_cache.get_json(cache_key)
+        if isinstance(cached, dict):
+            return cached
     if platform_database_enabled():
         from infrastructure.postgres_auth import get_user_by_session as pg_get_user_by_session
 
-        return pg_get_user_by_session(token)
-    now_iso = datetime.now().isoformat()
-    with _get_connection() as conn:
-        row = conn.execute(
-            """
-            SELECT users.id, users.email, users.display_name, users.created_at, user_sessions.expires_at
-            FROM user_sessions
-            JOIN users ON users.id = user_sessions.user_id
-            WHERE user_sessions.session_token = ? AND user_sessions.expires_at > ?
-            """,
-            (token, now_iso),
-        ).fetchone()
-    if not row:
-        return None
-    return {
-        "id": row["id"],
-        "email": row["email"],
-        "display_name": row["display_name"],
-        "created_at": row["created_at"],
-        "expires_at": row["expires_at"],
-    }
+        user = pg_get_user_by_session(token)
+    else:
+        now_iso = datetime.now().isoformat()
+        with _get_connection() as conn:
+            row = conn.execute(
+                """
+                SELECT users.id, users.email, users.display_name, users.created_at, user_sessions.expires_at
+                FROM user_sessions
+                JOIN users ON users.id = user_sessions.user_id
+                WHERE user_sessions.session_token = ? AND user_sessions.expires_at > ?
+                """,
+                (token, now_iso),
+            ).fetchone()
+        user = (
+            {
+                "id": row["id"],
+                "email": row["email"],
+                "display_name": row["display_name"],
+                "created_at": row["created_at"],
+                "expires_at": row["expires_at"],
+            }
+            if row
+            else None
+        )
+    if user and cache_enabled:
+        response_cache.set_json(cache_key, user, platform_settings.session_cache_ttl_seconds)
+    return user
 
 
 def create_interview_record(

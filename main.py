@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 
 from agent.agent_tools import get_city, get_weather
 from agent.interview_role_manager import InterviewRoleManager
+from infrastructure.cache import response_cache
 from infrastructure.database import init_platform_database
 from infrastructure.settings import platform_settings
 from infrastructure.run_store import agent_run_store
@@ -185,6 +186,10 @@ class ConversationPreferencePayload(BaseModel):
 
 def get_weather_snapshot() -> dict[str, str]:
     # 页面右上角天气卡片需要的数据来源。
+    # 天气来自外部 HTTP，bootstrap 和几乎所有工作区写接口都会读取，必须加短缓存。
+    cached = response_cache.get_json("weather:snapshot")
+    if isinstance(cached, dict):
+        return cached
     try:
         city = str(get_city.invoke({}))
     except Exception:
@@ -193,7 +198,10 @@ def get_weather_snapshot() -> dict[str, str]:
         weather = str(get_weather.invoke({"city": city}))
     except Exception:
         weather = "天气获取失败，请稍后重试。"
-    return {"city": city, "text": weather}
+    snapshot = {"city": city, "text": weather}
+    failed = "失败" in weather or city == "未知城市"
+    response_cache.set_json("weather:snapshot", snapshot, ttl_seconds=60 if failed else 600)
+    return snapshot
 
 
 def to_stream_line(payload: dict[str, Any]) -> str:
@@ -263,9 +271,9 @@ def get_workspace_state_for_user(user: dict[str, Any]) -> dict[str, Any]:
     return workspace
 
 
-def load_candidate_state_for_user(user: dict[str, Any]) -> dict[str, Any]:
+def build_candidate_state_from_workspace(user: dict[str, Any], workspace: dict[str, Any]) -> dict[str, Any]:
+    """基于已加载的工作区构建当前会话 candidate，避免 bootstrap 重复读盘。"""
     storage_key = user["email"]
-    workspace = get_workspace_state_for_user(user)
     conversation = get_active_conversation(workspace)
     project = get_active_project(workspace)
     # 没有任何项目/会话时返回空 candidate，由前端引导用户新建项目。
@@ -304,6 +312,11 @@ def load_candidate_state_for_user(user: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def load_candidate_state_for_user(user: dict[str, Any]) -> dict[str, Any]:
+    workspace = get_workspace_state_for_user(user)
+    return build_candidate_state_from_workspace(user, workspace)
+
+
 def persist_candidate_state(user: dict[str, Any], state: dict[str, Any]) -> None:
     workspace = get_workspace_state_for_user(user)
     update_active_candidate_state(
@@ -334,37 +347,39 @@ def persist_candidate_state(user: dict[str, Any], state: dict[str, Any]) -> None
     save_workspace(user, workspace)
 
 
-def build_user_profile(user: dict[str, Any] | None) -> dict[str, Any]:
+def build_user_profile(user: dict[str, Any] | None, profile: dict[str, Any] | None = None) -> dict[str, Any]:
+    """构建前端登录态信息；profile 已加载时直接复用，避免重复查库。"""
     if not user:
         return {"authenticated": False, "user": None}
-    profile = ensure_platform_user(user)
+    resolved_profile = profile if profile is not None else ensure_platform_user(user)
     return {
         "authenticated": True,
         "user": {
             "id": user["id"],
             "email": user["email"],
             "display_name": user["display_name"],
-            "role": profile.get("role", "candidate"),
-            "organization_id": profile.get("organization_id"),
+            "role": resolved_profile.get("role", "candidate"),
+            "organization_id": resolved_profile.get("organization_id"),
         },
     }
 
 
 def build_app_payload(user: dict[str, Any] | None) -> dict[str, Any]:
-    candidate = load_candidate_state_for_user(user) if user else None
-    history_records = list_interview_records(user["id"]) if user else []
+    # 一次请求只加载一次工作区，并复用平台用户档案，避免 bootstrap 重复读盘/查库。
     workspace = get_workspace_state_for_user(user) if user else None
+    candidate = build_candidate_state_from_workspace(user, workspace) if user else None
+    history_records = list_interview_records(user["id"]) if user else []
+    profile = ensure_platform_user(user) if user else None
     role_options = list(ROLE_OPTIONS)
-    if user:
+    if profile:
         try:
-            profile = ensure_platform_user(user)
             for role_name in list_configured_role_names(profile):
                 if role_name not in role_options:
                     role_options.append(role_name)
         except Exception as exc:
             logger.warning("Failed to load configured role options: %s", exc)
     return {
-        "auth": build_user_profile(user),
+        "auth": build_user_profile(user, profile),
         "candidate": candidate,
         "history_records": history_records,
         "workspace": {
@@ -580,20 +595,27 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(title="智能面试辅导系统 API", version="3.0.0", lifespan=lifespan)
-# 允许前端开发服务（5173）和后端托管页面（8000/8080）访问接口。
+# 允许前端开发服务（5268/5173）和后端托管页面（8000/8080）访问接口。
 # CORS 是浏览器同源策略相关配置：
-# 如果前端跑在 http://localhost:5173，后端跑在 http://127.0.0.1:8080，
+# 如果前端跑在 http://localhost:5268，后端跑在 http://127.0.0.1:8080，
 # 协议/域名/端口有一个不同就属于跨域，需要后端明确允许。
+# 额外部署的域名可通过 CORS_ORIGINS 环境变量追加（英文逗号分隔）。
+_cors_origins = [
+    "http://localhost:8080",
+    "http://127.0.0.1:8080",
+    "http://localhost:5268",
+    "http://127.0.0.1:5268",
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "http://localhost:8000",
+    "http://127.0.0.1:8000",
+]
+_cors_origins.extend(
+    origin.strip() for origin in os.getenv("CORS_ORIGINS", "").split(",") if origin.strip()
+)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:8080",
-        "http://127.0.0.1:8080",
-        "http://localhost:5173",
-        "http://127.0.0.1:5173",
-        "http://localhost:8000",
-        "http://127.0.0.1:8000",
-    ],
+    allow_origins=_cors_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

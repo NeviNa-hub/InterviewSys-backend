@@ -32,6 +32,7 @@ class PlatformSettings:
     enable_langgraph: bool = _as_bool(os.getenv("ENABLE_LANGGRAPH"), True)
     secure_cookie: bool = _as_bool(os.getenv("SECURE_COOKIE"), False)
     agent_event_ttl_seconds: int = int(os.getenv("AGENT_EVENT_TTL_SECONDS", "3600"))
+    session_cache_ttl_seconds: int = int(os.getenv("SESSION_CACHE_TTL_SECONDS", "300"))
     max_upload_mb: int = int(os.getenv("MAX_UPLOAD_MB", "15"))
 
 
