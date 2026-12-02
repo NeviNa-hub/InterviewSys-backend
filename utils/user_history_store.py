@@ -99,14 +99,13 @@ def _create_project(name: str = "默认项目") -> dict[str, Any]:
 
 
 def create_default_workspace_state() -> dict[str, Any]:
-    default_project = _create_project()
-    default_conversation = default_project["conversations"][0]
+    # 不再自动造默认项目：用户必须先新建项目才能开始面试/问答。
     return {
         "workspace_version": 2,
         "onboarding_completed": False,
-        "active_project_id": default_project["id"],
-        "active_conversation_id": default_conversation["id"],
-        "projects": [default_project],
+        "active_project_id": "",
+        "active_conversation_id": "",
+        "projects": [],
     }
 
 
@@ -142,13 +141,11 @@ def normalize_workspace_state(raw_state: dict[str, Any] | None) -> dict[str, Any
     if not raw_state:
         return create_default_workspace_state()
 
-    # 兼容旧版本：历史上一个用户只保存一份当前工作态。
+    # 兼容旧版本：历史上一个用户只保存一份当前工作态（无 projects 字段）。
+    # 不再自动造默认项目，把旧会话 state 保留在顶层，由前端引导用户归拢。
     if "projects" not in raw_state:
         workspace = create_default_workspace_state()
-        project = workspace["projects"][0]
-        conversation = project["conversations"][0]
-        conversation["state"] = _normalize_candidate_state(raw_state)
-        project["role_name"] = _infer_project_role(project["conversations"])
+        workspace["legacy_candidate_state"] = _normalize_candidate_state(raw_state)
         return workspace
 
     workspace = {
@@ -192,8 +189,9 @@ def normalize_workspace_state(raw_state: dict[str, Any] | None) -> dict[str, Any
             project["role_name"] = _infer_project_role(project["conversations"])
         workspace["projects"].append(project)
 
+    # 没有项目就直接返回空结构，由前端引导用户新建。
     if not workspace["projects"]:
-        return create_default_workspace_state()
+        return workspace
 
     if not workspace["active_project_id"]:
         workspace["active_project_id"] = workspace["projects"][0]["id"]
@@ -215,8 +213,6 @@ def normalize_workspace_state(raw_state: dict[str, Any] | None) -> dict[str, Any
             if project.get("conversations"):
                 workspace["active_conversation_id"] = project["conversations"][0]["id"]
                 break
-        else:
-            return create_default_workspace_state()
 
     return workspace
 
@@ -259,29 +255,42 @@ def get_conversation_by_id(workspace: dict[str, Any], conversation_id: str) -> d
     return None
 
 
-def get_active_project(workspace: dict[str, Any]) -> dict[str, Any]:
+def get_active_project(workspace: dict[str, Any]) -> dict[str, Any] | None:
     # 获取当前正在查看的项目；如果 active_project_id 丢失，就兜底到第一个项目。
+    # 没有任何项目时返回 None，由调用方决定如何处理。
+    projects = workspace.get("projects") or []
+    if not projects:
+        return None
     project = get_project_by_id(workspace, workspace.get("active_project_id", ""))
     if project:
         return project
-    project = (workspace.get("projects") or [])[0]
+    project = projects[0]
     workspace["active_project_id"] = project["id"]
     return project
 
 
-def get_active_conversation(workspace: dict[str, Any]) -> dict[str, Any]:
+def get_active_conversation(workspace: dict[str, Any]) -> dict[str, Any] | None:
     # 获取当前正在查看的会话；问答和模拟面试都围绕它继续进行。
+    # 没有任何项目/会话时返回 None，由调用方决定如何处理。
     conversation = get_conversation_by_id(workspace, workspace.get("active_conversation_id", ""))
     if conversation:
         return conversation
     project = get_active_project(workspace)
-    conversation = project["conversations"][0]
+    if not project:
+        return None
+    conversations = project.get("conversations") or []
+    if not conversations:
+        return None
+    conversation = conversations[0]
     workspace["active_conversation_id"] = conversation["id"]
     return conversation
 
 
 def get_active_candidate_state(workspace: dict[str, Any]) -> dict[str, Any]:
-    return get_active_conversation(workspace)["state"]
+    conversation = get_active_conversation(workspace)
+    if not conversation:
+        return create_empty_candidate_state()
+    return conversation["state"]
 
 
 def resolve_candidate_state(project: dict[str, Any], conversation: dict[str, Any]) -> dict[str, Any]:

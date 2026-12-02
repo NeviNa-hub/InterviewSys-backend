@@ -253,11 +253,13 @@ def normalize_pending_messages(state: dict[str, Any]) -> tuple[dict[str, Any], b
 def get_workspace_state_for_user(user: dict[str, Any]) -> dict[str, Any]:
     storage_key = user["email"]
     workspace = load_workspace(user)
-    candidate_state = get_active_candidate_state(workspace)
-    candidate_state, updated = normalize_pending_messages(candidate_state)
-    if updated:
-        update_active_candidate_state(workspace, candidate_state)
-        save_workspace(user, workspace)
+    # 没有任何项目时跳过会话 state 归一化——没有 active 会话可归拢。
+    if workspace.get("projects"):
+        candidate_state = get_active_candidate_state(workspace)
+        candidate_state, updated = normalize_pending_messages(candidate_state)
+        if updated:
+            update_active_candidate_state(workspace, candidate_state)
+            save_workspace(user, workspace)
     return workspace
 
 
@@ -266,20 +268,21 @@ def load_candidate_state_for_user(user: dict[str, Any]) -> dict[str, Any]:
     workspace = get_workspace_state_for_user(user)
     conversation = get_active_conversation(workspace)
     project = get_active_project(workspace)
-    state = resolve_candidate_state(project, conversation)
-    return {
-        "user_id": storage_key,
-        "display_name": user["display_name"],
-        "email": user["email"],
-        "project_id": project["id"],
-        "project_name": project["name"],
-        "project_role_name": project.get("role_name") or UNSET_ROLE_NAME,
-        "project_company": project.get("company", ""),
-        "project_city": project.get("city", ""),
-        "project_jd_text": project.get("jd_text", ""),
-        "conversation_id": conversation["id"],
-        "conversation_name": conversation["name"],
-        "conversation_preferred_mode": conversation.get("preferred_mode", "qa"),
+    # 没有任何项目/会话时返回空 candidate，由前端引导用户新建项目。
+    if not project or not conversation:
+        return {
+            "user_id": storage_key,
+            "display_name": user["display_name"],
+            "email": user["email"],
+            "project_id": "",
+            "project_name": "",
+            "project_role_name": UNSET_ROLE_NAME,
+            "project_company": "",
+            "project_city": "",
+            "project_jd_text": "",
+            "conversation_id": "",
+            "conversation_name": "",
+            "conversation_preferred_mode": "qa",
         **state,
     }
 
