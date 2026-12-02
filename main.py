@@ -450,6 +450,12 @@ def ensure_interview_started(candidate_state: dict[str, Any]) -> None:
         raise HTTPException(status_code=400, detail="本轮面试已结束，请重新开始。")
 
 
+def ensure_project_selected(candidate_state: dict[str, Any]) -> None:
+    # 没有任何项目/会话时，业务接口一律拒绝，引导用户先新建项目。
+    if not candidate_state.get("project_id") or not candidate_state.get("conversation_id"):
+        raise HTTPException(status_code=400, detail="请先在项目空间新建一个项目，再开始面试或问答。")
+
+
 def persist_workspace_state(user: dict[str, Any], workspace: dict[str, Any]) -> None:
     save_workspace(user, workspace)
 
@@ -982,6 +988,7 @@ def start_interview(request: Request, payload: InterviewStartPayload):
     # 并生成第一句“开场白 + 首个问题”。
     user = get_current_user(request)
     candidate_state = load_candidate_state_for_user(user)
+    ensure_project_selected(candidate_state)
     project_role = str(candidate_state.get("project_role_name") or "").strip()
     if project_role == UNSET_ROLE_NAME:
         project_role = ""
@@ -1257,6 +1264,7 @@ def qa_chat(request: Request, payload: QaMessagePayload):
     # 非流式问答：一次性生成完整答案再返回。
     user = get_current_user(request)
     candidate_state = load_candidate_state_for_user(user)
+    ensure_project_selected(candidate_state)
     message = payload.message.strip()
     if not message:
         raise HTTPException(status_code=400, detail="消息不能为空。")
@@ -1290,6 +1298,7 @@ async def qa_chat_stream(request: Request, payload: QaMessagePayload):
     # - 解析到 chunk 就追加到聊天气泡。
     user = get_current_user(request)
     candidate_state = load_candidate_state_for_user(user)
+    ensure_project_selected(candidate_state)
     action = (payload.action or "send").strip().lower()
     profile = ensure_platform_user(user)
     resume_prefix = ""
@@ -1384,6 +1393,7 @@ def interview_message(request: Request, payload: InterviewMessagePayload):
     # 非流式面试回答处理：一次性返回完整下一轮回复。
     user = get_current_user(request)
     candidate_state = load_candidate_state_for_user(user)
+    ensure_project_selected(candidate_state)
     ensure_interview_started(candidate_state)
 
     message = payload.message.strip()
@@ -1445,6 +1455,7 @@ async def interview_message_stream(request: Request, payload: InterviewMessagePa
     # - 前端用 AgentExecutionPanel 展示“分析简历/评估回答/检索知识”等过程。
     user = get_current_user(request)
     candidate_state = load_candidate_state_for_user(user)
+    ensure_project_selected(candidate_state)
     ensure_interview_started(candidate_state)
 
     action = (payload.action or "send").strip().lower()
