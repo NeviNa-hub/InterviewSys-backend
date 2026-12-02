@@ -102,6 +102,12 @@ class WorkspaceProject(Base):
     id: Mapped[str] = mapped_column(String(40), primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("platform_users.id"), index=True)
     name: Mapped[str] = mapped_column(String(120))
+    role_name: Mapped[str] = mapped_column(String(120), default="未设置岗位")
+    company: Mapped[str] = mapped_column(String(120), default="")
+    city: Mapped[str] = mapped_column(String(80), default="")
+    jd_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    resume_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    resume_filename: Mapped[str] = mapped_column(String(255), default="")
     pinned: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
@@ -207,6 +213,14 @@ class InterviewReport(Base):
     report_file: Mapped[str] = mapped_column(String(500), default="")
     citations_json: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
+class KnowledgeFolder(Base):
+    __tablename__ = "knowledge_folders"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    owner_user_id: Mapped[int] = mapped_column(Integer, index=True)
+    name: Mapped[str] = mapped_column(String(120))
 
 
 class KnowledgeDocument(Base):

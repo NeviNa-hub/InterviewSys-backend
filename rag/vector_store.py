@@ -129,7 +129,10 @@ class VectorStoreService:
             scope = context.get("organization_id") if visibility == "organization" else context.get("user_id")
             dedupe_key = f"{visibility}:{scope or 'global'}:{md5_hex}"
 
-            if check_md5_hex(dedupe_key):
+            if context.get("document_key"):
+                dedupe_key += ":" + context["document_key"]
+
+            if not context.get("document_key") and check_md5_hex(dedupe_key):
                 logger.info(f"[加载知识库]{path}内容已经存在知识库内，跳过")
                 load_results.append({"path": path, "checksum": md5_hex, "status": "duplicate", "chunk_count": 0})
                 continue
@@ -172,7 +175,8 @@ class VectorStoreService:
                 self.vector_store.add_documents(split_document, ids=chunk_ids)
 
                 # 记录这个已经处理好的文件的md5，避免下次重复加载
-                save_md5_hex(dedupe_key)
+                if not context.get("document_key"):
+                    save_md5_hex(dedupe_key)
                 load_results.append(
                     {"path": path, "checksum": md5_hex, "status": "ready", "chunk_count": len(split_document)}
                 )

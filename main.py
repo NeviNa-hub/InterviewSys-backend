@@ -8,7 +8,7 @@ from copy import deepcopy
 from datetime import datetime
 from typing import Any
 
-from fastapi import FastAPI, File, HTTPException, Request, Response, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
@@ -29,7 +29,6 @@ from services.platform_service import (
     list_configured_role_names,
     record_interview_answer,
     record_interview_question,
-    register_knowledge_documents,
 )
 from utils.auth_store import (
     create_interview_record,
@@ -42,7 +41,7 @@ from utils.auth_store import (
     list_interview_records,
     verify_user,
 )
-from utils.file_handler import extract_text_from_file, get_file_md5_hex, save_binary_file
+from utils.file_handler import extract_text_from_file, save_binary_file
 from utils.langsmith_handler import (
     configure_langsmith,
     get_langsmith_settings_from_env,
@@ -51,12 +50,17 @@ from utils.langsmith_handler import (
 from utils.logger_handler import logger
 from utils.path_tool import get_abs_path
 from utils.user_history_store import (
+    RESUME_SOURCE_CONVERSATION,
+    RESUME_SOURCE_PROJECT,
+    UNSET_ROLE_NAME,
+    create_empty_candidate_state,
     get_active_candidate_state,
     get_active_conversation,
     get_active_project,
     get_conversation_by_id,
     get_project_by_id,
     list_workspace_projects,
+    resolve_candidate_state,
     update_active_candidate_state,
 )
 from services.workspace_repository import load_workspace, save_workspace
@@ -159,6 +163,18 @@ class NamedWorkspacePayload(BaseModel):
     name: str = Field(min_length=1, max_length=80)
 
 
+class ProjectWorkspacePayload(NamedWorkspacePayload):
+    # None 表示旧客户端没有提交该字段，更新项目时保留原值。
+    role_name: str | None = Field(default=None, max_length=120)
+    company: str | None = Field(default=None, max_length=120)
+    city: str | None = Field(default=None, max_length=80)
+    jd_text: str | None = Field(default=None, max_length=20000)
+
+
+class ResumeClearPayload(CandidatePayload):
+    scope: str = "conversation"
+
+
 class WorkspacePreferencePayload(BaseModel):
     completed: bool = True
 
@@ -250,13 +266,17 @@ def load_candidate_state_for_user(user: dict[str, Any]) -> dict[str, Any]:
     workspace = get_workspace_state_for_user(user)
     conversation = get_active_conversation(workspace)
     project = get_active_project(workspace)
-    state = get_active_candidate_state(workspace)
+    state = resolve_candidate_state(project, conversation)
     return {
         "user_id": storage_key,
         "display_name": user["display_name"],
         "email": user["email"],
         "project_id": project["id"],
         "project_name": project["name"],
+        "project_role_name": project.get("role_name") or UNSET_ROLE_NAME,
+        "project_company": project.get("company", ""),
+        "project_city": project.get("city", ""),
+        "project_jd_text": project.get("jd_text", ""),
         "conversation_id": conversation["id"],
         "conversation_name": conversation["name"],
         "conversation_preferred_mode": conversation.get("preferred_mode", "qa"),
@@ -279,6 +299,7 @@ def persist_candidate_state(user: dict[str, Any], state: dict[str, Any]) -> None
             "latest_report_record_id": state.get("latest_report_record_id"),
             "resume_text": state.get("resume_text", ""),
             "resume_filename": state.get("resume_filename", ""),
+            "resume_source": state.get("resume_source", RESUME_SOURCE_PROJECT),
             "interview_score": state.get("interview_score", 0),
             "interview_state": state.get("interview_state", {}),
             "pending_run_id": state.get("pending_run_id", ""),
@@ -286,6 +307,10 @@ def persist_candidate_state(user: dict[str, Any], state: dict[str, Any]) -> None
         },
         conversation_id=state.get("conversation_id"),
     )
+    role_name = str(state.get("project_role_name") or "").strip()
+    if role_name and role_name != UNSET_ROLE_NAME:
+        project = get_project_by_id(workspace, str(state.get("project_id") or "")) or get_active_project(workspace)
+        project["role_name"] = role_name
     save_workspace(user, workspace)
 
 
@@ -348,8 +373,9 @@ def save_interview_report_file(candidate_state: dict[str, Any]) -> str:
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     file_path = os.path.join(report_dir, f"{safe_name}_{timestamp}_interview_report.md")
 
-    role_name = candidate_state.get("interview_state", {}).get("target_role", "") or "未设置岗位"
-    resume_name = candidate_state.get("resume_filename", "") or "未上传简历"
+    interview_state = candidate_state.get("interview_state", {})
+    role_name = interview_state.get("target_role", "") or "未设置岗位"
+    resume_name = interview_state.get("resume_filename", candidate_state.get("resume_filename", "")) or "未上传简历"
     score = candidate_state.get("interview_score", 0)
     report_content = candidate_state.get("interview_report", "")
 
@@ -367,51 +393,6 @@ def save_interview_report_file(candidate_state: dict[str, Any]) -> str:
     with open(file_path, "w", encoding="utf-8") as file:
         file.write(document)
     return file_path
-
-
-def import_knowledge_files(files: list[UploadFile], user: dict[str, Any]) -> dict[str, Any]:
-    from rag.vector_store import VectorStoreService
-
-    upload_dir = get_abs_path("data/uploaded_knowledge")
-    saved_names: list[str] = []
-    saved_paths: list[str] = []
-    for upload in files:
-        extension = os.path.splitext(upload.filename or "")[1].lower()
-        if extension not in ALLOWED_DOCUMENT_EXTENSIONS:
-            raise HTTPException(status_code=400, detail=f"不支持的知识库文件类型：{extension or '未知'}。")
-        file_bytes = upload.file.read()
-        if not file_bytes:
-            continue
-        if len(file_bytes) > platform_settings.max_upload_mb * 1024 * 1024:
-            raise HTTPException(status_code=413, detail=f"单个文件不能超过 {platform_settings.max_upload_mb} MB。")
-        save_path = save_binary_file(upload.filename or "knowledge.bin", file_bytes, upload_dir)
-        saved_names.append(os.path.basename(save_path))
-        saved_paths.append(save_path)
-    profile = ensure_platform_user(user)
-    load_results = VectorStoreService().load_document(
-        metadata_context={
-            "user_id": user["email"],
-            "organization_id": profile.get("organization_id") or "",
-            "visibility": "organization" if profile.get("role") in {"interviewer", "admin"} and profile.get("organization_id") else "private",
-        },
-        paths=saved_paths,
-    )
-    register_knowledge_documents(
-        profile,
-        [
-            {
-                "filename": os.path.basename(path),
-                "checksum": get_file_md5_hex(path),
-                "chunk_count": next(
-                    (item.get("chunk_count", 0) for item in load_results if item.get("path") == path),
-                    0,
-                ),
-                "metadata": {"source_path": path},
-            }
-            for path in saved_paths
-        ],
-    )
-    return {"count": len(saved_names), "names": saved_names}
 
 
 def get_retry_context(history: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], str, str]:
@@ -470,12 +451,25 @@ def activate_project_and_first_conversation(workspace: dict[str, Any], project_i
     workspace["active_conversation_id"] = project["conversations"][0]["id"]
 
 
-def create_project_in_workspace(workspace: dict[str, Any], name: str) -> dict[str, Any]:
+def create_project_in_workspace(
+    workspace: dict[str, Any],
+    name: str,
+    role_name: str = "",
+    company: str = "",
+    city: str = "",
+    jd_text: str = "",
+) -> dict[str, Any]:
     project_name = require_named_value(name, "项目名称")
     now = datetime.now().isoformat()
     project = {
         "id": os.urandom(8).hex(),
         "name": project_name,
+        "role_name": (role_name or "").strip() or UNSET_ROLE_NAME,
+        "company": (company or "").strip(),
+        "city": (city or "").strip(),
+        "jd_text": (jd_text or "").strip(),
+        "resume_text": "",
+        "resume_filename": "",
         "pinned": False,
         "created_at": now,
         "updated_at": now,
@@ -498,30 +492,7 @@ def create_conversation_in_project(workspace: dict[str, Any], project_id: str, n
         "preferred_mode": "qa",
         "created_at": now,
         "updated_at": now,
-        "state": {
-            "interview_history": [],
-            "qa_history": [],
-            "interview_questions": [],
-            "interview_started": False,
-            "interview_finished": False,
-            "interview_report": "",
-            "interview_report_file": "",
-            "latest_report_record_id": None,
-            "resume_text": "",
-            "resume_filename": "",
-            "interview_score": 0,
-            "interview_state": {
-                "multi_agent": {
-                    "workflow_version": "multi_agent_v1",
-                    "resume_analysis": {},
-                    "route_history": [],
-                    "evaluations": [],
-                    "last_route": {},
-                    "last_evaluation": {},
-                    "last_report_meta": {},
-                }
-            },
-        },
+        "state": create_empty_candidate_state(),
     }
     project.setdefault("conversations", []).append(conversation)
     project["updated_at"] = now
@@ -745,22 +716,35 @@ def update_onboarding(request: Request, payload: WorkspacePreferencePayload):
 
 
 @app.post("/api/workspace/projects")
-def create_project(request: Request, payload: NamedWorkspacePayload):
+def create_project(request: Request, payload: ProjectWorkspacePayload):
     user = get_current_user(request)
     workspace = get_workspace_state_for_user(user)
-    create_project_in_workspace(workspace, payload.name)
+    create_project_in_workspace(
+        workspace,
+        payload.name,
+        role_name=payload.role_name or "",
+        company=payload.company or "",
+        city=payload.city or "",
+        jd_text=payload.jd_text or "",
+    )
     persist_workspace_state(user, workspace)
     return build_app_payload(user)
 
 
 @app.put("/api/workspace/projects/{project_id}")
-def rename_project(request: Request, project_id: str, payload: NamedWorkspacePayload):
+def update_project(request: Request, project_id: str, payload: ProjectWorkspacePayload):
     user = get_current_user(request)
     workspace = get_workspace_state_for_user(user)
     project = get_project_by_id(workspace, project_id)
     if not project:
         raise HTTPException(status_code=404, detail="项目不存在。")
     project["name"] = require_named_value(payload.name, "项目名称")
+    for field_name in ("role_name", "company", "city", "jd_text"):
+        field_value = getattr(payload, field_name)
+        if field_value is not None:
+            project[field_name] = field_value.strip()
+    if not project.get("role_name"):
+        project["role_name"] = UNSET_ROLE_NAME
     project["updated_at"] = datetime.now().isoformat()
     persist_workspace_state(user, workspace)
     return build_app_payload(user)
@@ -904,27 +888,19 @@ def get_weather_panel():
     return get_weather_snapshot()
 
 
-@app.post("/api/knowledge/import")
-def import_knowledge(request: Request, files: list[UploadFile] = File(default=[])):
-    # 知识库导入支持两种方式：
-    # 1. 传新文件进来：保存文件并更新向量库
-    # 2. 不传文件：直接扫描现有目录并刷新知识库
-    user = get_current_user(request)
-    from rag.vector_store import VectorStoreService
+from routers.knowledge import make_knowledge_router
 
-    with tracing_context_if_enabled("knowledge_import", tags=["knowledge-base", "import"]):
-        if files:
-            return import_knowledge_files(files, user)
-        VectorStoreService().load_document()
-        return {"count": 0, "names": [], "message": "已扫描并更新现有知识库。"}
+app.include_router(make_knowledge_router(get_current_user))
 
 
 @app.post("/api/resume/upload")
-def upload_resume(request: Request, file: UploadFile = File(...)):
-    # 上传简历后，后端会保存原文件、解析文本，
-    # 再把 resume_text / resume_filename 写回当前会话状态。
+def upload_resume(request: Request, file: UploadFile = File(...), save_as_default: bool = Form(False)):
+    # 默认只覆盖当前会话；用户显式勾选时才同步更新项目默认简历。
     user = get_current_user(request)
-    candidate_state = load_candidate_state_for_user(user)
+    workspace = get_workspace_state_for_user(user)
+    project = get_active_project(workspace)
+    conversation = get_active_conversation(workspace)
+    candidate_state = get_active_candidate_state(workspace)
     resume_dir = get_abs_path("data/uploaded_resumes")
     file_bytes = file.file.read()
     if not file_bytes:
@@ -936,20 +912,45 @@ def upload_resume(request: Request, file: UploadFile = File(...)):
         raise HTTPException(status_code=413, detail=f"简历文件不能超过 {platform_settings.max_upload_mb} MB。")
 
     save_path = save_binary_file(file.filename or "resume.bin", file_bytes, resume_dir)
-    candidate_state["resume_text"] = extract_text_from_file(save_path)
-    candidate_state["resume_filename"] = os.path.basename(save_path)
-    persist_candidate_state(user, candidate_state)
-    return {"candidate": candidate_state}
+    resume_text = extract_text_from_file(save_path)
+    resume_filename = os.path.basename(save_path)
+    candidate_state["resume_text"] = resume_text
+    candidate_state["resume_filename"] = resume_filename
+    candidate_state["resume_source"] = RESUME_SOURCE_PROJECT if save_as_default else RESUME_SOURCE_CONVERSATION
+    if save_as_default:
+        project["resume_text"] = resume_text
+        project["resume_filename"] = resume_filename
+    update_active_candidate_state(workspace, candidate_state, conversation_id=conversation["id"])
+    persist_workspace_state(user, workspace)
+    return build_app_payload(user)
 
 
 @app.post("/api/resume/clear")
-def clear_resume(request: Request, _: CandidatePayload):
+def clear_resume(request: Request, payload: ResumeClearPayload):
     user = get_current_user(request)
-    candidate_state = load_candidate_state_for_user(user)
-    candidate_state["resume_text"] = ""
-    candidate_state["resume_filename"] = ""
-    persist_candidate_state(user, candidate_state)
-    return {"candidate": candidate_state}
+    workspace = get_workspace_state_for_user(user)
+    project = get_active_project(workspace)
+    conversation = get_active_conversation(workspace)
+    candidate_state = get_active_candidate_state(workspace)
+    scope = (payload.scope or "conversation").strip().lower()
+    if scope not in {RESUME_SOURCE_PROJECT, RESUME_SOURCE_CONVERSATION}:
+        raise HTTPException(status_code=400, detail="不支持的简历清除范围。")
+
+    if scope == RESUME_SOURCE_PROJECT:
+        project["resume_text"] = ""
+        project["resume_filename"] = ""
+        if candidate_state.get("resume_source") != RESUME_SOURCE_CONVERSATION:
+            candidate_state["resume_text"] = ""
+            candidate_state["resume_filename"] = ""
+            candidate_state["resume_source"] = RESUME_SOURCE_PROJECT
+    else:
+        # 移除会话覆盖后恢复继承项目默认简历，而不是把项目简历一起删掉。
+        candidate_state["resume_source"] = RESUME_SOURCE_PROJECT
+        candidate_state["resume_text"] = project.get("resume_text", "")
+        candidate_state["resume_filename"] = project.get("resume_filename", "")
+    update_active_candidate_state(workspace, candidate_state, conversation_id=conversation["id"])
+    persist_workspace_state(user, workspace)
+    return build_app_payload(user)
 
 
 # ------------------------------
@@ -961,7 +962,11 @@ def start_interview(request: Request, payload: InterviewStartPayload):
     # 并生成第一句“开场白 + 首个问题”。
     user = get_current_user(request)
     candidate_state = load_candidate_state_for_user(user)
-    selected_role = payload.role.strip() or "通用技术岗位"
+    project_role = str(candidate_state.get("project_role_name") or "").strip()
+    if project_role == UNSET_ROLE_NAME:
+        project_role = ""
+    selected_role = payload.role.strip() or project_role or "通用技术岗位"
+    candidate_state["project_role_name"] = selected_role
     profile = ensure_platform_user(user)
 
     with tracing_context_if_enabled(
@@ -1003,6 +1008,14 @@ def start_interview(request: Request, payload: InterviewStartPayload):
                 "evidence": [],
             }
 
+    # 本轮岗位与简历来源随面试快照保存，之后修改项目默认值不会改写历史练习。
+    start_result["state"]["project_profile"] = {
+        "role_name": selected_role,
+        "company": candidate_state.get("project_company", ""),
+        "city": candidate_state.get("project_city", ""),
+        "jd_text": candidate_state.get("project_jd_text", ""),
+    }
+    start_result["state"]["resume_source"] = candidate_state.get("resume_source", RESUME_SOURCE_PROJECT)
     first_question = start_result["question"]
     try:
         task_id = create_interview_task(profile, selected_role)
@@ -1099,7 +1112,10 @@ def generate_report(request: Request, _: GenerateReportPayload):
         candidate_state["latest_report_record_id"] = create_interview_record(
             user_id=user["id"],
             role_name=candidate_state.get("interview_state", {}).get("target_role", ""),
-            resume_filename=candidate_state.get("resume_filename", ""),
+            resume_filename=candidate_state.get("interview_state", {}).get(
+                "resume_filename",
+                candidate_state.get("resume_filename", ""),
+            ),
             score=candidate_state.get("interview_score", 0),
             report_text=candidate_state.get("interview_report", ""),
             report_file=candidate_state.get("interview_report_file", ""),
@@ -1167,6 +1183,10 @@ def restore_history_record(request: Request, record_id: int):
     candidate_state = load_candidate_state_for_user(user)
     candidate_state["interview_history"] = json.loads(record["history_json"] or "[]")
     candidate_state["interview_state"] = json.loads(record["interview_state_json"] or "{}")
+    # 恢复历史练习时使用当时的简历快照，不能混入当前项目默认简历。
+    candidate_state["resume_text"] = candidate_state["interview_state"].get("resume_text", "")
+    candidate_state["resume_filename"] = candidate_state["interview_state"].get("resume_filename") or record.get("resume_filename", "")
+    candidate_state["resume_source"] = RESUME_SOURCE_CONVERSATION
     candidate_state["interview_questions"] = [
         item.get("content", "")
         for item in candidate_state["interview_history"]

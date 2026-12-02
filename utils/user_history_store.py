@@ -10,6 +10,9 @@ from utils.path_tool import get_abs_path
 
 
 USER_HISTORY_DIR = get_abs_path("data/user_histories")
+UNSET_ROLE_NAME = "未设置岗位"
+RESUME_SOURCE_PROJECT = "project"
+RESUME_SOURCE_CONVERSATION = "conversation"
 
 
 def _normalize_user_id(user_id: str) -> str:
@@ -47,6 +50,7 @@ def create_empty_candidate_state() -> dict[str, Any]:
         "latest_report_record_id": None,
         "resume_text": "",
         "resume_filename": "",
+        "resume_source": RESUME_SOURCE_PROJECT,
         "interview_score": 0,
         # 多 Agent 的中间产物统一放在 interview_state 里，方便持久化和历史恢复。
         "interview_state": {
@@ -81,6 +85,12 @@ def _create_project(name: str = "默认项目") -> dict[str, Any]:
     return {
         "id": uuid.uuid4().hex,
         "name": (name or "默认项目").strip(),
+        "role_name": UNSET_ROLE_NAME,
+        "company": "",
+        "city": "",
+        "jd_text": "",
+        "resume_text": "",
+        "resume_filename": "",
         "pinned": False,
         "created_at": now,
         "updated_at": now,
@@ -104,12 +114,31 @@ def _normalize_candidate_state(candidate_state: dict[str, Any] | None) -> dict[s
     # 兼容旧数据：如果某些字段缺失，就按默认结构补齐。
     base = create_empty_candidate_state()
     data = deepcopy(candidate_state or {})
+    # 旧会话只要已有简历，就保留为会话覆盖；空简历的旧会话改为继承项目默认值。
+    if data.get("resume_source") not in {RESUME_SOURCE_PROJECT, RESUME_SOURCE_CONVERSATION}:
+        has_legacy_resume = bool(data.get("resume_text") or data.get("resume_filename"))
+        data["resume_source"] = RESUME_SOURCE_CONVERSATION if has_legacy_resume else RESUME_SOURCE_PROJECT
     for key, value in base.items():
         data.setdefault(key, value)
     return data
 
 
-def _normalize_workspace_state(raw_state: dict[str, Any] | None) -> dict[str, Any]:
+def _infer_project_role(conversations: list[dict[str, Any]]) -> str:
+    # 旧项目没有岗位字段时，采用最近一次更新会话中的面试岗位快照。
+    ordered_conversations = sorted(
+        conversations,
+        key=lambda item: str(item.get("updated_at") or ""),
+        reverse=True,
+    )
+    for conversation in ordered_conversations:
+        interview_state = conversation.get("state", {}).get("interview_state", {}) or {}
+        role_name = str(interview_state.get("target_role") or interview_state.get("role_name") or "").strip()
+        if role_name and role_name != UNSET_ROLE_NAME:
+            return role_name
+    return UNSET_ROLE_NAME
+
+
+def normalize_workspace_state(raw_state: dict[str, Any] | None) -> dict[str, Any]:
     if not raw_state:
         return create_default_workspace_state()
 
@@ -119,6 +148,7 @@ def _normalize_workspace_state(raw_state: dict[str, Any] | None) -> dict[str, An
         project = workspace["projects"][0]
         conversation = project["conversations"][0]
         conversation["state"] = _normalize_candidate_state(raw_state)
+        project["role_name"] = _infer_project_role(project["conversations"])
         return workspace
 
     workspace = {
@@ -134,6 +164,12 @@ def _normalize_workspace_state(raw_state: dict[str, Any] | None) -> dict[str, An
         project = {
             "id": str(project_data.get("id") or uuid.uuid4().hex),
             "name": str(project_data.get("name") or "未命名项目").strip() or "未命名项目",
+            "role_name": str(project_data.get("role_name") or "").strip(),
+            "company": str(project_data.get("company") or "").strip(),
+            "city": str(project_data.get("city") or "").strip(),
+            "jd_text": str(project_data.get("jd_text") or "").strip(),
+            "resume_text": str(project_data.get("resume_text") or ""),
+            "resume_filename": str(project_data.get("resume_filename") or ""),
             "pinned": bool(project_data.get("pinned", False)),
             "created_at": str(project_data.get("created_at") or now),
             "updated_at": str(project_data.get("updated_at") or now),
@@ -152,6 +188,8 @@ def _normalize_workspace_state(raw_state: dict[str, Any] | None) -> dict[str, An
             }
             project["conversations"].append(conversation)
 
+        if not project["role_name"]:
+            project["role_name"] = _infer_project_role(project["conversations"])
         workspace["projects"].append(project)
 
     if not workspace["projects"]:
@@ -195,13 +233,13 @@ def load_user_state(user_id: str) -> dict[str, Any]:
 
     with open(file_path, "r", encoding="utf-8") as file:
         raw_state = json.load(file)
-    return _normalize_workspace_state(raw_state)
+    return normalize_workspace_state(raw_state)
 
 
 def save_user_state(user_id: str, state: dict[str, Any]) -> None:
     # 把当前用户完整 workspace 持久化到 JSON 文件。
     file_path = _get_user_file(user_id)
-    payload = _normalize_workspace_state(state)
+    payload = normalize_workspace_state(state)
     with open(file_path, "w", encoding="utf-8") as file:
         json.dump(payload, file, ensure_ascii=False, indent=2)
 
@@ -244,6 +282,17 @@ def get_active_conversation(workspace: dict[str, Any]) -> dict[str, Any]:
 
 def get_active_candidate_state(workspace: dict[str, Any]) -> dict[str, Any]:
     return get_active_conversation(workspace)["state"]
+
+
+def resolve_candidate_state(project: dict[str, Any], conversation: dict[str, Any]) -> dict[str, Any]:
+    """返回会话业务状态，并按来源解析项目默认简历或会话覆盖简历。"""
+    state = _normalize_candidate_state(conversation.get("state"))
+    if state.get("resume_source") != RESUME_SOURCE_CONVERSATION:
+        state["resume_text"] = str(project.get("resume_text") or "")
+        state["resume_filename"] = str(project.get("resume_filename") or "")
+        state["resume_source"] = RESUME_SOURCE_PROJECT
+    state["project_resume_filename"] = str(project.get("resume_filename") or "")
+    return state
 
 
 def update_active_candidate_state(workspace: dict[str, Any], state: dict[str, Any], conversation_id: str | None = None) -> dict[str, Any]:
@@ -289,10 +338,27 @@ def list_workspace_projects(workspace: dict[str, Any]) -> list[dict[str, Any]]:
                 }
             )
 
+        scored_conversations = [
+            conversation
+            for conversation in project.get("conversations", []) or []
+            if conversation.get("state", {}).get("interview_finished")
+            or conversation.get("state", {}).get("latest_report_record_id")
+        ]
+        scored_conversations.sort(key=lambda item: str(item.get("updated_at") or ""), reverse=True)
+        latest_score = None
+        if scored_conversations:
+            latest_score = int(scored_conversations[0].get("state", {}).get("interview_score", 0) or 0)
+
         project_summaries.append(
             {
                 "id": project["id"],
                 "name": project["name"],
+                "role_name": project.get("role_name") or UNSET_ROLE_NAME,
+                "company": project.get("company", ""),
+                "city": project.get("city", ""),
+                "jd_text": project.get("jd_text", ""),
+                "resume_filename": project.get("resume_filename", ""),
+                "latest_score": latest_score,
                 "pinned": bool(project.get("pinned", False)),
                 "created_at": project.get("created_at", ""),
                 "updated_at": project.get("updated_at", ""),

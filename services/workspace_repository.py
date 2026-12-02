@@ -15,7 +15,7 @@ from infrastructure.database import (
     platform_session,
 )
 from services.platform_service import ensure_platform_user
-from utils.user_history_store import create_default_workspace_state, load_user_state, save_user_state
+from utils.user_history_store import load_user_state, normalize_workspace_state, save_user_state
 
 
 def load_workspace(user: dict[str, Any]) -> dict[str, Any]:
@@ -30,7 +30,7 @@ def load_workspace(user: dict[str, Any]) -> dict[str, Any]:
     with platform_session() as session:
         snapshot = session.scalar(select(WorkspaceSnapshot).where(WorkspaceSnapshot.user_id == profile["platform_user_id"]))
         if snapshot and snapshot.payload:
-            return snapshot.payload
+            return normalize_workspace_state(snapshot.payload)
 
     # 第一次切到 MySQL 时，如果数据库里还没有快照，就把旧 JSON 数据导入 MySQL。
     # 这样从开发模式迁移到正式模式时，不会直接丢失之前的历史记录。
@@ -47,7 +47,7 @@ def save_workspace(user: dict[str, Any], workspace: dict[str, Any]) -> None:
         return
     profile = ensure_platform_user(user)
     platform_user_id = int(profile["platform_user_id"])
-    payload = json_safe(workspace)
+    payload = json_safe(normalize_workspace_state(workspace))
     with platform_session() as session:
         # Snapshot 是完整 JSON 快照，方便快速恢复整个工作区。
         snapshot = session.scalar(select(WorkspaceSnapshot).where(WorkspaceSnapshot.user_id == platform_user_id))
@@ -76,6 +76,12 @@ def _sync_normalized_workspace(session, user_id: int, workspace: dict[str, Any])
             project = WorkspaceProject(id=project_id, user_id=user_id, name=str(project_payload.get("name", "未命名项目")))
             session.add(project)
         project.name = str(project_payload.get("name", "未命名项目"))
+        project.role_name = str(project_payload.get("role_name") or "未设置岗位")
+        project.company = str(project_payload.get("company") or "")
+        project.city = str(project_payload.get("city") or "")
+        project.jd_text = str(project_payload.get("jd_text") or "")
+        project.resume_text = str(project_payload.get("resume_text") or "")
+        project.resume_filename = str(project_payload.get("resume_filename") or "")
         project.pinned = bool(project_payload.get("pinned", False))
 
         for conversation_payload in project_payload.get("conversations", []):
