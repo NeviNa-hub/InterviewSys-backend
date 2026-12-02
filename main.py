@@ -282,7 +282,9 @@ def persist_candidate_state(user: dict[str, Any], state: dict[str, Any]) -> None
             "interview_score": state.get("interview_score", 0),
             "interview_state": state.get("interview_state", {}),
             "pending_run_id": state.get("pending_run_id", ""),
+            "last_completed_run_id": state.get("last_completed_run_id", ""),
         },
+        conversation_id=state.get("conversation_id"),
     )
     save_workspace(user, workspace)
 
@@ -1331,7 +1333,10 @@ async def qa_chat_stream(request: Request, payload: QaMessagePayload):
             persist_candidate_state(user, candidate_state)
             yield to_stream_line({"type": "error", "detail": error_text})
 
-    return StreamingResponse(event_stream(), media_type="application/x-ndjson; charset=utf-8")
+    return StreamingResponse(
+        event_stream(), media_type="application/x-ndjson",
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+    )
 
 
 @app.post("/api/interview/message")
@@ -1477,7 +1482,7 @@ async def interview_message_stream(request: Request, payload: InterviewMessagePa
                         # 把 Agent 节点事件原样转成 NDJSON 推给前端。
                         # 这就是前端“Agent 执行过程可视化”的数据来源。
                         yield to_stream_line(event)
-                    await asyncio.sleep(0.08)
+                    await asyncio.wait({task}, timeout=0.08)
 
                 if status == "interrupted":
                     candidate_state["interview_history"].append(
@@ -1534,11 +1539,12 @@ async def interview_message_stream(request: Request, payload: InterviewMessagePa
             if candidate_state.get("interview_state", {}).get("finished") and status == "done":
                 candidate_state["interview_finished"] = True
                 mark_interview_ended(next_state.get("interview_task_id"), candidate_state["interview_score"])
+            if status == "done":
+                candidate_state["pending_run_id"] = ""
+                candidate_state["last_completed_run_id"] = run_id
             persist_candidate_state(user, candidate_state)
 
             if status == "done":
-                candidate_state["pending_run_id"] = ""
-                persist_candidate_state(user, candidate_state)
                 # done 事件是前端同步最终状态的关键。
                 # 前端收到 candidate 后，会用后端状态覆盖本地乐观状态。
                 yield to_stream_line(
@@ -1567,7 +1573,10 @@ async def interview_message_stream(request: Request, payload: InterviewMessagePa
             agent_run_store.append_event(run_id, "run_error", "workflow", detail=error_text)
             yield to_stream_line({"type": "run_error", "run_id": run_id, "node": "workflow", "detail": error_text})
 
-    return StreamingResponse(event_stream(), media_type="application/x-ndjson; charset=utf-8")
+    return StreamingResponse(
+        event_stream(), media_type="application/x-ndjson",
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+    )
 
 
 @app.post("/api/interview/runs/{run_id}/recover")
@@ -1595,10 +1604,12 @@ def recover_interview_run(request: Request, run_id: str):
     run_conversation_id = run_input.get("conversation_id")
     if run_conversation_id and run_conversation_id != candidate_state.get("conversation_id"):
         raise HTTPException(status_code=409, detail="请切换到原会话后恢复该运行。")
-    if not run_conversation_id and candidate_state.get("pending_run_id") != run_id:
-        raise HTTPException(status_code=409, detail="当前会话没有待恢复的运行。")
     if run_input.get("action") == "resume":
         reply = str(run_input.get("resume_prefix") or "") + reply
+    if candidate_state.get("pending_run_id") != run_id:
+        if not candidate_state.get("pending_run_id") and candidate_state.get("last_completed_run_id") == run_id:
+            return {"candidate": candidate_state, "reply": reply, "run_id": run_id, "evidence": result.get("evidence", []), "recovered": False}
+        raise HTTPException(status_code=409, detail="当前会话没有该轮待恢复的回复。")
     history = candidate_state.get("interview_history", [])
     recovered_message = {"role": "assistant", "content": reply, "status": "done"}
     if history and history[-1].get("role") == "assistant" and history[-1].get("status") in {"generating", "interrupted"}:
@@ -1626,6 +1637,7 @@ def recover_interview_run(request: Request, run_id: str):
     candidate_state["interview_score"] = get_service().calculate_interview_score(
         candidate_state.get("interview_state", {}), history
     )
+    candidate_state["last_completed_run_id"] = run_id
     candidate_state["pending_run_id"] = ""
     if candidate_state.get("interview_finished"):
         mark_interview_ended(

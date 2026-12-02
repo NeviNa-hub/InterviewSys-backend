@@ -242,12 +242,20 @@ def get_active_candidate_state(workspace: dict[str, Any]) -> dict[str, Any]:
     return get_active_conversation(workspace)["state"]
 
 
-def update_active_candidate_state(workspace: dict[str, Any], state: dict[str, Any]) -> dict[str, Any]:
-    # 一轮问答/面试处理完后，最终都会通过这里把最新 state 写回当前活动会话。
-    conversation = get_active_conversation(workspace)
+def update_active_candidate_state(workspace: dict[str, Any], state: dict[str, Any], conversation_id: str | None = None) -> dict[str, Any]:
+    # 流式请求可能在另一个标签页切换会话后才完成，按发起时的会话保存。
+    if conversation_id:
+        for project in workspace["projects"]:
+            conversation = next((item for item in project["conversations"] if item["id"] == conversation_id), None)
+            if conversation:
+                break
+        else:
+            raise ValueError("原会话已删除，无法保存回复。")
+    else:
+        project = get_active_project(workspace)
+        conversation = get_active_conversation(workspace)
     conversation["state"] = _normalize_candidate_state(state)
     conversation["updated_at"] = _now_iso()
-    project = get_active_project(workspace)
     project["updated_at"] = conversation["updated_at"]
     return workspace
 

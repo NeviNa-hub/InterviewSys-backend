@@ -63,7 +63,7 @@ class AgentRunStore:
                 "type": event_type,
                 "run_id": run_id,
                 "node": node,
-                "sequence": len(state.get("events", [])) + 1,
+                "sequence": (state["events"][-1]["sequence"] if state.get("events") else 0) + 1,
                 "timestamp": datetime.now().isoformat(),
                 **payload,
             }

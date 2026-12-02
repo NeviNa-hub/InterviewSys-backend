@@ -16,6 +16,29 @@ from utils.logger_handler import logger
 from utils.prompt_loader import load_report_prompts
 
 
+def _collect_stream(chunks, on_token):
+    """立即发布首段，合并密集的小片段以减少运行事件和数据库事务。"""
+    from time import monotonic
+
+    parts = []
+    pending = ""
+    last_emit = None
+    for chunk in chunks:
+        text = str(chunk or "")
+        if not text:
+            continue
+        parts.append(text)
+        pending += text
+        now = monotonic()
+        if last_emit is None or len(pending) >= 64 or now - last_emit >= 0.05:
+            on_token(pending)
+            pending = ""
+            last_emit = now
+    if pending:
+        on_token(pending)
+    return "".join(parts)
+
+
 def _trim_text(text: str, limit: int = 1800) -> str:
     # 给模型喂内容时做长度保护，避免 prompt 无限膨胀。
     content = str(text or "").strip()
@@ -467,13 +490,7 @@ class InterviewAgent:
                 "history": _history_to_text(history),
             }
             if on_token:
-                parts = []
-                for chunk in self.question_chain.stream(prompt_payload):
-                    text_chunk = str(chunk or "")
-                    if text_chunk:
-                        parts.append(text_chunk)
-                        on_token(text_chunk)
-                question = "".join(parts)
+                question = _collect_stream(self.question_chain.stream(prompt_payload), on_token)
             else:
                 question = self.question_chain.invoke(prompt_payload)
             text = str(question or "").strip()
@@ -505,13 +522,7 @@ class InterviewAgent:
                 "history": _history_to_text(history, max_turns=6),
             }
             if on_token:
-                parts = []
-                for chunk in self.hint_chain.stream(prompt_payload):
-                    text_chunk = str(chunk or "")
-                    if text_chunk:
-                        parts.append(text_chunk)
-                        on_token(text_chunk)
-                hint = "".join(parts)
+                hint = _collect_stream(self.hint_chain.stream(prompt_payload), on_token)
             else:
                 hint = self.hint_chain.invoke(prompt_payload)
             text = str(hint or "").strip()
