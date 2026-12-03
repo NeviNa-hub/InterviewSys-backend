@@ -380,6 +380,10 @@ def list_workspace_projects(workspace: dict[str, Any]) -> list[dict[str, Any]]:
                     "updated_at": conversation.get("updated_at", ""),
                     "qa_count": len(state.get("qa_history", []) or []),
                     "interview_count": len(state.get("interview_history", []) or []),
+                    # 面试场次状态供空间栏与下拉列表展示，避免用户只看到会编号名称。
+                    "interview_started": bool(state.get("interview_started", False)),
+                    "interview_finished": bool(state.get("interview_finished", False)),
+                    "interview_score": int(state.get("interview_score") or 0),
                 }
             )
 

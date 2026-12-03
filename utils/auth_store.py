@@ -275,6 +275,38 @@ def create_interview_record(
         return int(cursor.lastrowid)
 
 
+def update_interview_record(record_id: int, user_id: int, **payload: Any) -> bool:
+    # 用同一场面试的最新结果补全历史记录，避免「结束归档」与「生成报告」产生两条记录。
+    allowed_fields = {
+        "role_name",
+        "resume_filename",
+        "score",
+        "report_text",
+        "report_file",
+        "history_json",
+        "interview_state_json",
+    }
+    updates = {key: value for key, value in payload.items() if key in allowed_fields}
+    if not updates:
+        return False
+    if platform_database_enabled():
+        from infrastructure.postgres_auth import update_interview_record as pg_update_interview_record
+
+        return pg_update_interview_record(record_id, user_id, **updates)
+    now = datetime.now().isoformat()
+    assignments = ", ".join(f"{key} = ?" for key in updates)
+    with _get_connection() as conn:
+        cursor = conn.execute(
+            f"""
+            UPDATE interview_records
+            SET {assignments}, updated_at = ?
+            WHERE id = ? AND user_id = ?
+            """,
+            (*updates.values(), now, record_id, user_id),
+        )
+        return cursor.rowcount > 0
+
+
 def list_interview_records(user_id: int) -> list[dict[str, Any]]:
     # 返回历史列表页需要的摘要数据。
     if platform_database_enabled():

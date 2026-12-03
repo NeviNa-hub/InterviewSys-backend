@@ -41,6 +41,7 @@ from utils.auth_store import (
     init_db,
     list_interview_records,
     list_interview_records_page,
+    update_interview_record,
     verify_user,
 )
 from utils.file_handler import extract_text_from_file, save_binary_file
@@ -531,6 +532,20 @@ def run_interview_start_job(
         agent_run_store.append_event(run_id, "run_error", "workflow", detail="面试启动失败，请稍后重试。")
 
 
+def build_interview_record_payload(candidate_state: dict[str, Any]) -> dict[str, Any]:
+    """组装历史面试记录字段；结束归档与报告生成共用同一份快照来源。"""
+    interview_state = candidate_state.get("interview_state", {})
+    return {
+        "role_name": interview_state.get("target_role", ""),
+        "resume_filename": interview_state.get("resume_filename", candidate_state.get("resume_filename", "")),
+        "score": int(candidate_state.get("interview_score") or 0),
+        "report_text": candidate_state.get("interview_report", ""),
+        "report_file": candidate_state.get("interview_report_file", ""),
+        "history_json": json.dumps(candidate_state.get("interview_history", []), ensure_ascii=False),
+        "interview_state_json": json.dumps(interview_state, ensure_ascii=False),
+    }
+
+
 def run_interview_report_job(user: dict[str, Any], run_id: str, candidate_state: dict[str, Any]) -> None:
     """后台执行面试报告生成，完成后按发起会话定向落库。"""
     conversation_id = str(candidate_state.get("conversation_id") or "")
@@ -550,19 +565,16 @@ def run_interview_report_job(user: dict[str, Any], run_id: str, candidate_state:
                 candidate_state.get("interview_state", {}),
             )
             candidate_state["interview_report_file"] = save_interview_report_file(candidate_state)
-            candidate_state["latest_report_record_id"] = create_interview_record(
-                user_id=user["id"],
-                role_name=candidate_state.get("interview_state", {}).get("target_role", ""),
-                resume_filename=candidate_state.get("interview_state", {}).get(
-                    "resume_filename",
-                    candidate_state.get("resume_filename", ""),
-                ),
-                score=candidate_state.get("interview_score", 0),
-                report_text=candidate_state.get("interview_report", ""),
-                report_file=candidate_state.get("interview_report_file", ""),
-                history_json=json.dumps(candidate_state.get("interview_history", []), ensure_ascii=False),
-                interview_state_json=json.dumps(candidate_state.get("interview_state", {}), ensure_ascii=False),
-            )
+            # 结束面试时已归档过一场，这里补全同一条记录；旧版会话没有归档记录时回退新建。
+            record_payload = build_interview_record_payload(candidate_state)
+            record_id = int(candidate_state.get("latest_report_record_id") or 0)
+            if record_id and update_interview_record(record_id, user["id"], **record_payload):
+                candidate_state["latest_report_record_id"] = record_id
+            else:
+                candidate_state["latest_report_record_id"] = create_interview_record(
+                    user_id=user["id"],
+                    **record_payload,
+                )
             finalize_interview_task(
                 candidate_state.get("interview_state", {}).get("interview_task_id"),
                 candidate_state["interview_score"],
@@ -1401,6 +1413,11 @@ def end_interview(request: Request, _: CandidatePayload):
     user = get_current_user(request)
     candidate_state = load_candidate_state_for_user(user)
     ensure_project_selected(candidate_state, "interview")
+    if not candidate_state.get("interview_started"):
+        raise HTTPException(status_code=400, detail="当前会话还没有开始面试。")
+    # 重复结束（双击或离开页面自动结束重试）直接返回，避免同一场面试归档多次。
+    if candidate_state.get("interview_finished"):
+        return {"candidate": candidate_state}
     candidate_state["interview_finished"] = True
     candidate_state["interview_score"] = get_service().calculate_interview_score(
         candidate_state.get("interview_state", {}),
@@ -1411,6 +1428,11 @@ def end_interview(request: Request, _: CandidatePayload):
         interview_state["finished"] = True
         candidate_state["interview_state"] = interview_state
     mark_interview_ended(interview_state.get("interview_task_id"), candidate_state["interview_score"])
+    # 结束即归档：先落一条不含报告的历史记录，生成报告后再补全同一条记录。
+    candidate_state["latest_report_record_id"] = create_interview_record(
+        user_id=user["id"],
+        **build_interview_record_payload(candidate_state),
+    )
     persist_candidate_state(user, candidate_state)
     return {"candidate": candidate_state}
 
@@ -1486,38 +1508,6 @@ def get_history_record_detail(request: Request, record_id: int):
             "interview_state": json.loads(record["interview_state_json"] or "{}"),
         }
     }
-
-
-@app.post("/api/history/interviews/{record_id}/restore")
-def restore_history_record(request: Request, record_id: int):
-    user = get_current_user(request)
-    record = get_interview_record(user["id"], record_id)
-    if not record:
-        raise HTTPException(status_code=404, detail="未找到该历史面试记录。")
-
-    candidate_state = load_candidate_state_for_user(user)
-    # 恢复的历史面试必须落回面试空间的会话，避免写进问答空间打乱模式归属。
-    if candidate_state.get("project_mode") != "interview" or not candidate_state.get("conversation_id"):
-        raise HTTPException(status_code=400, detail="请先切换到模拟面试空间，再恢复历史面试记录。")
-    candidate_state["interview_history"] = json.loads(record["history_json"] or "[]")
-    candidate_state["interview_state"] = json.loads(record["interview_state_json"] or "{}")
-    # 恢复历史练习时使用当时的简历快照，不能混入当前项目默认简历。
-    candidate_state["resume_text"] = candidate_state["interview_state"].get("resume_text", "")
-    candidate_state["resume_filename"] = candidate_state["interview_state"].get("resume_filename") or record.get("resume_filename", "")
-    candidate_state["resume_source"] = RESUME_SOURCE_CONVERSATION
-    candidate_state["interview_questions"] = [
-        item.get("content", "")
-        for item in candidate_state["interview_history"]
-        if item.get("role") == "assistant" and ("？" in str(item.get("content", "")) or "?" in str(item.get("content", "")))
-    ]
-    candidate_state["interview_started"] = True
-    candidate_state["interview_finished"] = True
-    candidate_state["interview_score"] = record["score"]
-    candidate_state["interview_report"] = record["report_text"]
-    candidate_state["interview_report_file"] = record["report_file"]
-    candidate_state["latest_report_record_id"] = record["id"]
-    persist_candidate_state(user, candidate_state)
-    return {"candidate": candidate_state}
 
 
 @app.get("/api/history/interviews/{record_id}/download")

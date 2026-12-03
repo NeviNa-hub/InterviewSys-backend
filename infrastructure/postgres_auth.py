@@ -69,6 +69,35 @@ def create_interview_record(**payload: Any) -> int:
         return int(record.id)
 
 
+def update_interview_record(record_id: int, user_id: int, **payload: Any) -> bool:
+    """用同一场面试的最新结果补全历史记录；记录不属于该用户时返回 False。"""
+    allowed_fields = {
+        "role_name",
+        "resume_filename",
+        "score",
+        "report_text",
+        "report_file",
+        "history_json",
+        "interview_state_json",
+    }
+    updates = {key: value for key, value in payload.items() if key in allowed_fields}
+    if not updates:
+        return False
+    with platform_session() as session:
+        record = session.scalar(
+            select(LegacyInterviewRecord).where(
+                LegacyInterviewRecord.id == record_id,
+                LegacyInterviewRecord.user_id == user_id,
+            )
+        )
+        if not record:
+            return False
+        for key, value in updates.items():
+            setattr(record, key, value)
+        record.updated_at = datetime.utcnow()
+        return True
+
+
 def list_interview_records(user_id: int) -> list[dict[str, Any]]:
     with platform_session() as session:
         records = session.scalars(
