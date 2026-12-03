@@ -152,6 +152,7 @@ class QaMessagePayload(BaseModel):
 class InterviewStartPayload(BaseModel):
     user_id: str = ""
     role: str
+    theme_mode: str = ""
 
 
 class InterviewMessagePayload(BaseModel):
@@ -1396,6 +1397,15 @@ def start_interview(request: Request, payload: InterviewStartPayload):
         project_role = ""
     selected_role = payload.role.strip() or project_role or "通用技术岗位"
     profile = ensure_platform_user(user)
+
+    # 主题由前端在开始面试时随请求提交并在此保存，避免用户每次点选主题都调接口。
+    theme_mode = (payload.theme_mode or "").strip().lower()
+    if theme_mode:
+        if theme_mode not in THEME_MODES:
+            raise HTTPException(status_code=400, detail="不支持的主题模式。")
+        workspace = get_workspace_state_for_user(user)
+        workspace.setdefault("preferences", {})["theme_mode"] = theme_mode
+        persist_workspace_state(user, workspace)
 
     with _interview_job_lock:
         # 同一会话已有启动任务时直接复用，避免重复点击产生两个后台任务。

@@ -48,6 +48,8 @@
 |---|---|---|
 | 加载候选人状态 | POST | `/api/candidate/load` |
 | 更新新手引导状态 | POST | `/api/workspace/onboarding` |
+| 切换工作台模式 | POST | `/api/workspace/modes/{mode}/activate` |
+| 更新主题偏好 | PUT | `/api/preferences/theme` |
 | 创建项目 | POST | `/api/workspace/projects` |
 | 重命名项目 | PUT | `/api/workspace/projects/{project_id}` |
 | 切换当前项目 | POST | `/api/workspace/projects/{project_id}/activate` |
@@ -62,7 +64,6 @@
 | 重命名会话 | PUT | `/api/workspace/conversations/{conversation_id}` |
 | 切换当前会话 | POST | `/api/workspace/conversations/{conversation_id}/activate` |
 | 切换会话置顶状态 | POST | `/api/workspace/conversations/{conversation_id}/pin` |
-| 设置会话模式 | POST | `/api/workspace/conversations/{conversation_id}/mode` |
 | 删除会话 | DELETE | `/api/workspace/conversations/{conversation_id}` |
 
 ### 知识库与简历
@@ -81,8 +82,10 @@
 | 操作 | 方法 | 路径 |
 |---|---|---|
 | 开始面试 | POST | `/api/interview/start` |
+| 查询面试启动状态 | GET | `/api/interview/start/status` |
 | 结束面试 | POST | `/api/interview/end` |
 | 生成本次面试报告 | POST | `/api/interview/report` |
+| 查询报告生成状态 | GET | `/api/interview/report/status` |
 | 下载本次面试报告 | GET | `/api/interview/report/download` |
 
 ### 历史面试
@@ -91,7 +94,6 @@
 |---|---|---|
 | 列出历史面试 | GET | `/api/history/interviews` |
 | 查看历史面试详情 | GET | `/api/history/interviews/{record_id}` |
-| 恢复历史面试到当前会话 | POST | `/api/history/interviews/{record_id}/restore` |
 | 下载历史报告 | GET | `/api/history/interviews/{record_id}/download` |
 
 ### 岗位、对话与运行恢复
