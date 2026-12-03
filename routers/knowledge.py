@@ -66,11 +66,20 @@ def make_knowledge_router(current_user):
     @router.get("/library")
     def library(account=Depends(actor)):
         owner = account[0]
+
+        def file_size(doc):
+            # 前端文件卡需要展示大小；原文件缺失时返回 None，由前端省略。
+            try:
+                path = Path((doc.metadata_json or {}).get("source_path", ""))
+                return path.stat().st_size if path.is_file() else None
+            except OSError:
+                return None
+
         with catalog() as db:
             folders = db.scalars(select(KnowledgeFolder).where(KnowledgeFolder.owner_user_id == owner)).all()
             docs = db.scalars(select(KnowledgeDocument).where(KnowledgeDocument.owner_user_id == owner).order_by(KnowledgeDocument.id.desc())).all()
             return {"folders": [{"id": 0, "name": "默认文件夹"}] + [{"id": f.id, "name": f.name} for f in folders],
-                    "files": [{"id": d.id, "name": d.filename, "folder": (d.metadata_json or {}).get("folder", 0)} for d in docs]}
+                    "files": [{"id": d.id, "name": d.filename, "folder": (d.metadata_json or {}).get("folder", 0), "size": file_size(d)} for d in docs]}
 
     @router.post("/folders")
     def create_folder(payload: FolderInput, account=Depends(actor)):
