@@ -13,7 +13,7 @@ from services.platform_service import fallback_role_for_email
 def create_user(email: str, display_name: str, password_hash: str, salt: str) -> dict[str, Any]:
     with platform_session() as session:
         if session.scalar(select(PlatformUser).where(PlatformUser.email == email)):
-            raise ValueError("该邮箱已注册，请直接登录。")
+            raise ValueError("该账号已注册，请直接登录。")
         user = PlatformUser(
             # auth_user_id must be unique before MySQL assigns the real id.
             # Replace this short-lived negative value immediately after flush.

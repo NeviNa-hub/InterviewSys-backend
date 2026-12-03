@@ -679,7 +679,7 @@ def save_interview_report_file(candidate_state: dict[str, Any]) -> str:
     document = (
         "# 模拟面试报告\n\n"
         f"- 用户名：{candidate_state.get('display_name', '')}\n"
-        f"- 邮箱：{candidate_state.get('email', '')}\n"
+        f"- 账号：{candidate_state.get('email', '')}\n"
         f"- 目标岗位：{role_name}\n"
         f"- 简历文件：{resume_name}\n"
         f"- 面试得分：{score} / 100\n"
@@ -1075,7 +1075,7 @@ def register(payload: RegisterPayload):
 def login(payload: LoginPayload):
     user = verify_user(payload.email, payload.password)
     if not user:
-        raise HTTPException(status_code=401, detail="邮箱或密码错误。")
+        raise HTTPException(status_code=401, detail="账号或密码错误。")
 
     token = create_session(user["id"])
     response = JSONResponse(build_app_payload(user))

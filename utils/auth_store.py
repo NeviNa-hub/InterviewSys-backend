@@ -81,7 +81,7 @@ def create_user(email: str, display_name: str, password: str) -> dict[str, Any]:
     normalized_email = (email or "").strip().lower()
     normalized_name = (display_name or "").strip()
     if not normalized_email or not normalized_name or not password:
-        raise ValueError("邮箱、用户名和密码不能为空。")
+        raise ValueError("账号、用户名和密码不能为空。")
 
     salt = secrets.token_hex(16)
     password_hash = _hash_password(password, salt)
@@ -103,7 +103,7 @@ def create_user(email: str, display_name: str, password: str) -> dict[str, Any]:
             )
             user_id = cursor.lastrowid
     except sqlite3.IntegrityError as exc:
-        raise ValueError("该邮箱已注册，请直接登录。") from exc
+        raise ValueError("该账号已注册，请直接登录。") from exc
 
     return {
         "id": user_id,
