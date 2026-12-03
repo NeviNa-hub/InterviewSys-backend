@@ -55,6 +55,7 @@ from utils.user_history_store import (
     RESUME_SOURCE_CONVERSATION,
     RESUME_SOURCE_PROJECT,
     UNSET_ROLE_NAME,
+    WORKSPACE_MODES,
     create_empty_candidate_state,
     get_active_candidate_state,
     get_active_conversation,
@@ -171,6 +172,8 @@ class ProjectWorkspacePayload(NamedWorkspacePayload):
     company: str | None = Field(default=None, max_length=120)
     city: str | None = Field(default=None, max_length=80)
     jd_text: str | None = Field(default=None, max_length=20000)
+    # 项目所属空间类型，只在创建时生效；旧客户端缺省时按岗位信息推断。
+    mode: str | None = Field(default=None, max_length=16)
 
 
 class ResumeClearPayload(CandidatePayload):
@@ -179,10 +182,6 @@ class ResumeClearPayload(CandidatePayload):
 
 class WorkspacePreferencePayload(BaseModel):
     completed: bool = True
-
-
-class ConversationPreferencePayload(BaseModel):
-    preferred_mode: str = "qa"
 
 
 def get_weather_snapshot() -> dict[str, str]:
@@ -286,6 +285,7 @@ def build_candidate_state_from_workspace(user: dict[str, Any], workspace: dict[s
             "email": user["email"],
             "project_id": "",
             "project_name": "",
+            "project_mode": "",
             "project_role_name": UNSET_ROLE_NAME,
             "project_company": "",
             "project_city": "",
@@ -302,6 +302,7 @@ def build_candidate_state_from_workspace(user: dict[str, Any], workspace: dict[s
         "email": user["email"],
         "project_id": project["id"],
         "project_name": project["name"],
+        "project_mode": project.get("mode", "qa"),
         "project_role_name": project.get("role_name") or UNSET_ROLE_NAME,
         "project_company": project.get("company", ""),
         "project_city": project.get("city", ""),
@@ -626,6 +627,8 @@ def build_app_payload(user: dict[str, Any] | None) -> dict[str, Any]:
             "projects": list_workspace_projects(workspace) if workspace else [],
             "active_project_id": workspace.get("active_project_id") if workspace else "",
             "active_conversation_id": workspace.get("active_conversation_id") if workspace else "",
+            "active_project_ids": workspace.get("active_project_ids") if workspace else {},
+            "active_conversation_ids": workspace.get("active_conversation_ids") if workspace else {},
             "onboarding_completed": bool(workspace.get("onboarding_completed", False)) if workspace else False,
         },
         "weather": get_weather_snapshot(),
@@ -705,10 +708,14 @@ def ensure_interview_started(candidate_state: dict[str, Any]) -> None:
         raise HTTPException(status_code=400, detail="本轮面试已结束，请重新开始。")
 
 
-def ensure_project_selected(candidate_state: dict[str, Any]) -> None:
+def ensure_project_selected(candidate_state: dict[str, Any], expected_mode: str = "") -> None:
     # 没有任何项目/会话时，业务接口一律拒绝，引导用户先新建项目。
     if not candidate_state.get("project_id") or not candidate_state.get("conversation_id"):
-        raise HTTPException(status_code=400, detail="请先在项目空间新建一个项目，再开始面试或问答。")
+        raise HTTPException(status_code=400, detail="请先新建项目并选择会话，再开始面试或问答。")
+    # 项目按模式隔离后，问答和面试接口只能操作各自空间的会话。
+    if expected_mode and candidate_state.get("project_mode") != expected_mode:
+        mode_label = "问答" if expected_mode == "qa" else "模拟面试"
+        raise HTTPException(status_code=400, detail=f"当前会话不属于{mode_label}空间，请先切换到对应模式。")
 
 
 def persist_workspace_state(user: dict[str, Any], workspace: dict[str, Any]) -> None:
@@ -722,41 +729,115 @@ def require_named_value(name: str, field_name: str) -> str:
     return normalized
 
 
+def set_workspace_active_selection(
+    workspace: dict[str, Any],
+    project: dict[str, Any],
+    conversation_id: str = "",
+) -> None:
+    """同步全局激活项，并记住该模式最近使用的项目和会话。"""
+    mode = str(project.get("mode") or "qa")
+    workspace["active_project_id"] = project["id"]
+    workspace["active_conversation_id"] = conversation_id
+    workspace.setdefault("active_project_ids", {})[mode] = project["id"]
+    workspace.setdefault("active_conversation_ids", {})[mode] = conversation_id
+
+
+def activate_workspace_mode(workspace: dict[str, Any], mode: str) -> None:
+    """把全局激活项切到指定模式最近使用的项目/会话，没有空间时清空。"""
+    mode_projects = [
+        project
+        for project in workspace.get("projects", []) or []
+        if str(project.get("mode") or "qa") == mode
+    ]
+    if not mode_projects:
+        workspace["active_project_id"] = ""
+        workspace["active_conversation_id"] = ""
+        workspace.setdefault("active_project_ids", {})[mode] = ""
+        workspace.setdefault("active_conversation_ids", {})[mode] = ""
+        return
+
+    mapped_project_id = str((workspace.get("active_project_ids") or {}).get(mode) or "")
+    project = next((item for item in mode_projects if item["id"] == mapped_project_id), None)
+    if not project:
+        pinned_projects = [item for item in mode_projects if item.get("pinned")]
+        project = (pinned_projects or mode_projects)[0]
+    conversations = project.get("conversations") or []
+    mapped_conversation_id = str((workspace.get("active_conversation_ids") or {}).get(mode) or "")
+    conversation = next((item for item in conversations if item["id"] == mapped_conversation_id), None)
+    if not conversation and conversations:
+        conversation = conversations[0]
+    set_workspace_active_selection(workspace, project, conversation["id"] if conversation else "")
+
+
 def activate_project_and_first_conversation(workspace: dict[str, Any], project_id: str) -> None:
     project = get_project_by_id(workspace, project_id)
     if not project:
         raise HTTPException(status_code=404, detail="项目不存在。")
-    workspace["active_project_id"] = project["id"]
-    if not project.get("conversations"):
-        raise HTTPException(status_code=400, detail="当前项目下没有可用会话。")
-    workspace["active_conversation_id"] = project["conversations"][0]["id"]
+    mode = str(project.get("mode") or "qa")
+    conversations = project.get("conversations") or []
+    preferred_id = str((workspace.get("active_conversation_ids") or {}).get(mode) or "")
+    conversation = next((item for item in conversations if item["id"] == preferred_id), None)
+    if not conversation and conversations:
+        conversation = conversations[0]
+    set_workspace_active_selection(workspace, project, conversation["id"] if conversation else "")
 
 
 def create_project_in_workspace(
     workspace: dict[str, Any],
     name: str,
+    mode: str = "",
     role_name: str = "",
     company: str = "",
     city: str = "",
     jd_text: str = "",
 ) -> dict[str, Any]:
     project_name = require_named_value(name, "项目名称")
+    project_mode = (mode or "").strip().lower()
+    if not project_mode:
+        # 旧客户端没有传模式时，按是否填写岗位信息推断，保持历史行为。
+        has_interview_profile = any(str(value or "").strip() for value in (role_name, company, city, jd_text))
+        project_mode = "interview" if has_interview_profile else "qa"
+    if project_mode not in WORKSPACE_MODES:
+        raise HTTPException(status_code=400, detail="不支持的项目空间类型。")
     now = datetime.now().isoformat()
+    if project_mode == "interview":
+        role_value = (role_name or "").strip() or UNSET_ROLE_NAME
+        company_value = (company or "").strip()
+        city_value = (city or "").strip()
+        jd_value = (jd_text or "").strip()
+    else:
+        # 问答空间只保存项目名称，不承载岗位/简历等面试信息。
+        role_value = UNSET_ROLE_NAME
+        company_value = ""
+        city_value = ""
+        jd_value = ""
+    conversation = {
+        "id": os.urandom(8).hex(),
+        "name": "默认会话",
+        "pinned": False,
+        "preferred_mode": project_mode,
+        "created_at": now,
+        "updated_at": now,
+        "state": create_empty_candidate_state(),
+    }
     project = {
         "id": os.urandom(8).hex(),
         "name": project_name,
-        "role_name": (role_name or "").strip() or UNSET_ROLE_NAME,
-        "company": (company or "").strip(),
-        "city": (city or "").strip(),
-        "jd_text": (jd_text or "").strip(),
+        "mode": project_mode,
+        "role_name": role_value,
+        "company": company_value,
+        "city": city_value,
+        "jd_text": jd_value,
         "resume_text": "",
         "resume_filename": "",
         "pinned": False,
         "created_at": now,
         "updated_at": now,
-        "conversations": [],
+        # 新项目自动带一个默认会话，创建后即可直接开始问答/面试。
+        "conversations": [conversation],
     }
     workspace.setdefault("projects", []).append(project)
+    set_workspace_active_selection(workspace, project, conversation["id"])
     return project
 
 
@@ -770,27 +851,34 @@ def create_conversation_in_project(workspace: dict[str, Any], project_id: str, n
         "id": os.urandom(8).hex(),
         "name": conversation_name,
         "pinned": False,
-        "preferred_mode": "qa",
+        # 会话模式在创建时确定并跟随项目，之后不再允许切换。
+        "preferred_mode": str(project.get("mode") or "qa"),
         "created_at": now,
         "updated_at": now,
         "state": create_empty_candidate_state(),
     }
     project.setdefault("conversations", []).append(conversation)
     project["updated_at"] = now
-    workspace["active_project_id"] = project["id"]
-    workspace["active_conversation_id"] = conversation["id"]
+    set_workspace_active_selection(workspace, project, conversation["id"])
     return conversation
 
 
 def delete_project_from_workspace(workspace: dict[str, Any], project_id: str) -> None:
-    projects = workspace.get("projects", [])
-    if len(projects) <= 1:
-        raise HTTPException(status_code=400, detail="至少需要保留一个项目。")
-    next_projects = [project for project in projects if project.get("id") != project_id]
-    if len(next_projects) == len(projects):
+    projects = workspace.get("projects", []) or []
+    project = next((item for item in projects if item.get("id") == project_id), None)
+    if not project:
         raise HTTPException(status_code=404, detail="项目不存在。")
-    workspace["projects"] = next_projects
-    activate_project_and_first_conversation(workspace, next_projects[0]["id"])
+    mode = str(project.get("mode") or "qa")
+    mode_projects = [item for item in projects if str(item.get("mode") or "qa") == mode]
+    if len(mode_projects) <= 1:
+        raise HTTPException(status_code=400, detail="每种工作台模式至少需要保留一个项目。")
+    workspace["projects"] = [item for item in projects if item.get("id") != project_id]
+    # 清理指向被删项目的模式记录，被删项目是全局激活项时回退到同模式下一个项目。
+    if (workspace.get("active_project_ids") or {}).get(mode) == project_id:
+        workspace.setdefault("active_project_ids", {})[mode] = ""
+        workspace.setdefault("active_conversation_ids", {})[mode] = ""
+    if workspace.get("active_project_id") == project_id:
+        activate_workspace_mode(workspace, mode)
 
 
 def delete_conversation_from_workspace(workspace: dict[str, Any], conversation_id: str) -> None:
@@ -812,8 +900,15 @@ def delete_conversation_from_workspace(workspace: dict[str, Any], conversation_i
 
     active_project["conversations"].pop(target_index)
     active_project["updated_at"] = datetime.now().isoformat()
-    workspace["active_project_id"] = active_project["id"]
-    workspace["active_conversation_id"] = active_project["conversations"][0]["id"]
+    mode = str(active_project.get("mode") or "qa")
+    remaining_conversation_id = (
+        active_project["conversations"][0]["id"] if active_project.get("conversations") else ""
+    )
+    # 删除当前激活会话时回退到同项目第一个会话；否则只修正按模式的最近记录。
+    if workspace.get("active_conversation_id") == conversation_id:
+        set_workspace_active_selection(workspace, active_project, remaining_conversation_id)
+    elif (workspace.get("active_conversation_ids") or {}).get(mode) == conversation_id:
+        workspace.setdefault("active_conversation_ids", {})[mode] = remaining_conversation_id
 
 
 @asynccontextmanager
@@ -1010,11 +1105,26 @@ def create_project(request: Request, payload: ProjectWorkspacePayload):
     create_project_in_workspace(
         workspace,
         payload.name,
+        mode=payload.mode or "",
         role_name=payload.role_name or "",
         company=payload.company or "",
         city=payload.city or "",
         jd_text=payload.jd_text or "",
     )
+    persist_workspace_state(user, workspace)
+    return build_app_payload(user)
+
+
+@app.post("/api/workspace/modes/{workspace_mode}/activate")
+def switch_workspace_mode(request: Request, workspace_mode: str):
+    # 进入某个工作台模式时，把全局激活项切到该模式最近使用的项目/会话。
+    # 该模式还没有任何项目时清空激活项，前端会展示新建空间引导。
+    user = get_current_user(request)
+    mode_name = (workspace_mode or "").strip().lower()
+    if mode_name not in WORKSPACE_MODES:
+        raise HTTPException(status_code=400, detail="不支持的工作台模式。")
+    workspace = get_workspace_state_for_user(user)
+    activate_workspace_mode(workspace, mode_name)
     persist_workspace_state(user, workspace)
     return build_app_payload(user)
 
@@ -1027,12 +1137,19 @@ def update_project(request: Request, project_id: str, payload: ProjectWorkspaceP
     if not project:
         raise HTTPException(status_code=404, detail="项目不存在。")
     project["name"] = require_named_value(payload.name, "项目名称")
-    for field_name in ("role_name", "company", "city", "jd_text"):
-        field_value = getattr(payload, field_name)
-        if field_value is not None:
-            project[field_name] = field_value.strip()
-    if not project.get("role_name"):
+    if str(project.get("mode") or "qa") == "qa":
+        # 问答空间只保留项目名称，忽略客户端携带的岗位字段。
         project["role_name"] = UNSET_ROLE_NAME
+        project["company"] = ""
+        project["city"] = ""
+        project["jd_text"] = ""
+    else:
+        for field_name in ("role_name", "company", "city", "jd_text"):
+            field_value = getattr(payload, field_name)
+            if field_value is not None:
+                project[field_name] = field_value.strip()
+        if not project.get("role_name"):
+            project["role_name"] = UNSET_ROLE_NAME
     project["updated_at"] = datetime.now().isoformat()
     persist_workspace_state(user, workspace)
     return build_app_payload(user)
@@ -1098,10 +1215,9 @@ def activate_conversation(request: Request, conversation_id: str):
     conversation = get_conversation_by_id(workspace, conversation_id)
     if not conversation:
         raise HTTPException(status_code=404, detail="会话不存在。")
-    workspace["active_conversation_id"] = conversation["id"]
     for project in workspace.get("projects", []):
         if any(item.get("id") == conversation["id"] for item in project.get("conversations", [])):
-            workspace["active_project_id"] = project["id"]
+            set_workspace_active_selection(workspace, project, conversation["id"])
             break
     persist_workspace_state(user, workspace)
     return build_app_payload(user)
@@ -1115,22 +1231,6 @@ def pin_conversation(request: Request, conversation_id: str):
     if not conversation:
         raise HTTPException(status_code=404, detail="会话不存在。")
     conversation["pinned"] = not bool(conversation.get("pinned", False))
-    conversation["updated_at"] = datetime.now().isoformat()
-    persist_workspace_state(user, workspace)
-    return build_app_payload(user)
-
-
-@app.post("/api/workspace/conversations/{conversation_id}/mode")
-def update_conversation_mode(request: Request, conversation_id: str, payload: ConversationPreferencePayload):
-    user = get_current_user(request)
-    workspace = get_workspace_state_for_user(user)
-    conversation = get_conversation_by_id(workspace, conversation_id)
-    if not conversation:
-        raise HTTPException(status_code=404, detail="会话不存在。")
-    preferred_mode = (payload.preferred_mode or "qa").strip().lower()
-    if preferred_mode not in {"qa", "interview", "history"}:
-        raise HTTPException(status_code=400, detail="不支持的会话模式。")
-    conversation["preferred_mode"] = preferred_mode
     conversation["updated_at"] = datetime.now().isoformat()
     persist_workspace_state(user, workspace)
     return build_app_payload(user)
@@ -1188,6 +1288,10 @@ def upload_resume(request: Request, file: UploadFile = File(...), save_as_defaul
     workspace = get_workspace_state_for_user(user)
     project = get_active_project(workspace)
     conversation = get_active_conversation(workspace)
+    if not project or not conversation:
+        raise HTTPException(status_code=400, detail="请先新建面试项目并选择会话。")
+    if str(project.get("mode") or "qa") != "interview":
+        raise HTTPException(status_code=400, detail="简历只在模拟面试空间中使用。")
     candidate_state = get_active_candidate_state(workspace)
     resume_dir = get_abs_path("data/uploaded_resumes")
     file_bytes = file.file.read()
@@ -1219,6 +1323,10 @@ def clear_resume(request: Request, payload: ResumeClearPayload):
     workspace = get_workspace_state_for_user(user)
     project = get_active_project(workspace)
     conversation = get_active_conversation(workspace)
+    if not project or not conversation:
+        raise HTTPException(status_code=400, detail="请先新建面试项目并选择会话。")
+    if str(project.get("mode") or "qa") != "interview":
+        raise HTTPException(status_code=400, detail="简历只在模拟面试空间中使用。")
     candidate_state = get_active_candidate_state(workspace)
     scope = (payload.scope or "conversation").strip().lower()
     if scope not in {RESUME_SOURCE_PROJECT, RESUME_SOURCE_CONVERSATION}:
@@ -1250,7 +1358,7 @@ def start_interview(request: Request, payload: InterviewStartPayload):
     # 接口立即返回 run_id，前端轮询 /api/interview/start/status 获取结果。
     user = get_current_user(request)
     candidate_state = load_candidate_state_for_user(user)
-    ensure_project_selected(candidate_state)
+    ensure_project_selected(candidate_state, "interview")
     project_role = str(candidate_state.get("project_role_name") or "").strip()
     if project_role == UNSET_ROLE_NAME:
         project_role = ""
@@ -1292,6 +1400,7 @@ def get_interview_start_status(request: Request, run_id: str):
 def end_interview(request: Request, _: CandidatePayload):
     user = get_current_user(request)
     candidate_state = load_candidate_state_for_user(user)
+    ensure_project_selected(candidate_state, "interview")
     candidate_state["interview_finished"] = True
     candidate_state["interview_score"] = get_service().calculate_interview_score(
         candidate_state.get("interview_state", {}),
@@ -1312,6 +1421,7 @@ def generate_report(request: Request, _: GenerateReportPayload):
     # 接口立即返回 run_id，前端轮询 /api/interview/report/status 获取结果。
     user = get_current_user(request)
     candidate_state = load_candidate_state_for_user(user)
+    ensure_project_selected(candidate_state, "interview")
     profile = ensure_platform_user(user)
 
     with _interview_job_lock:
@@ -1386,6 +1496,9 @@ def restore_history_record(request: Request, record_id: int):
         raise HTTPException(status_code=404, detail="未找到该历史面试记录。")
 
     candidate_state = load_candidate_state_for_user(user)
+    # 恢复的历史面试必须落回面试空间的会话，避免写进问答空间打乱模式归属。
+    if candidate_state.get("project_mode") != "interview" or not candidate_state.get("conversation_id"):
+        raise HTTPException(status_code=400, detail="请先切换到模拟面试空间，再恢复历史面试记录。")
     candidate_state["interview_history"] = json.loads(record["history_json"] or "[]")
     candidate_state["interview_state"] = json.loads(record["interview_state_json"] or "{}")
     # 恢复历史练习时使用当时的简历快照，不能混入当前项目默认简历。
@@ -1442,7 +1555,7 @@ def qa_chat(request: Request, payload: QaMessagePayload):
     # 非流式问答：一次性生成完整答案再返回。
     user = get_current_user(request)
     candidate_state = load_candidate_state_for_user(user)
-    ensure_project_selected(candidate_state)
+    ensure_project_selected(candidate_state, "qa")
     message = payload.message.strip()
     if not message:
         raise HTTPException(status_code=400, detail="消息不能为空。")
@@ -1476,7 +1589,7 @@ async def qa_chat_stream(request: Request, payload: QaMessagePayload):
     # - 解析到 chunk 就追加到聊天气泡。
     user = get_current_user(request)
     candidate_state = load_candidate_state_for_user(user)
-    ensure_project_selected(candidate_state)
+    ensure_project_selected(candidate_state, "qa")
     action = (payload.action or "send").strip().lower()
     profile = ensure_platform_user(user)
     resume_prefix = ""
@@ -1571,7 +1684,7 @@ def interview_message(request: Request, payload: InterviewMessagePayload):
     # 非流式面试回答处理：一次性返回完整下一轮回复。
     user = get_current_user(request)
     candidate_state = load_candidate_state_for_user(user)
-    ensure_project_selected(candidate_state)
+    ensure_project_selected(candidate_state, "interview")
     ensure_interview_started(candidate_state)
 
     message = payload.message.strip()
@@ -1633,7 +1746,7 @@ async def interview_message_stream(request: Request, payload: InterviewMessagePa
     # - 前端用 AgentExecutionPanel 展示“分析简历/评估回答/检索知识”等过程。
     user = get_current_user(request)
     candidate_state = load_candidate_state_for_user(user)
-    ensure_project_selected(candidate_state)
+    ensure_project_selected(candidate_state, "interview")
     ensure_interview_started(candidate_state)
 
     action = (payload.action or "send").strip().lower()

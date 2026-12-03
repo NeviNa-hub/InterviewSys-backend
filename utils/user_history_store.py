@@ -13,6 +13,8 @@ USER_HISTORY_DIR = get_abs_path("data/user_histories")
 UNSET_ROLE_NAME = "未设置岗位"
 RESUME_SOURCE_PROJECT = "project"
 RESUME_SOURCE_CONVERSATION = "conversation"
+# 项目空间按工作台模式隔离：问答空间和面试空间互不共享项目和会话。
+WORKSPACE_MODES = ("qa", "interview")
 
 
 def _normalize_user_id(user_id: str) -> str:
@@ -108,6 +110,9 @@ def create_default_workspace_state() -> dict[str, Any]:
         "onboarding_completed": False,
         "active_project_id": "",
         "active_conversation_id": "",
+        # 按模式记录最近一次使用的项目和会话，切换模式时优先恢复。
+        "active_project_ids": {mode: "" for mode in WORKSPACE_MODES},
+        "active_conversation_ids": {mode: "" for mode in WORKSPACE_MODES},
         "projects": [],
     }
 
@@ -140,6 +145,30 @@ def _infer_project_role(conversations: list[dict[str, Any]]) -> str:
     return UNSET_ROLE_NAME
 
 
+def _infer_project_mode(project_data: dict[str, Any], conversations: list[dict[str, Any]]) -> str:
+    """旧项目没有 mode 字段时，根据岗位信息和面试内容推断它属于哪种空间。"""
+    explicit_mode = str(project_data.get("mode") or "").strip().lower()
+    if explicit_mode in WORKSPACE_MODES:
+        return explicit_mode
+    # 填写过岗位/公司/JD/简历的项目，或会话里出现过面试痕迹的项目，都视为面试空间。
+    for field_name in ("role_name", "company", "city", "jd_text", "resume_text", "resume_filename"):
+        value = str(project_data.get(field_name) or "").strip()
+        if value and value != UNSET_ROLE_NAME:
+            return "interview"
+    for conversation in conversations:
+        state = conversation.get("state") or {}
+        interview_state = state.get("interview_state") or {}
+        if (
+            state.get("interview_started")
+            or state.get("interview_finished")
+            or state.get("interview_report")
+            or state.get("interview_history")
+            or str(interview_state.get("target_role") or "").strip()
+        ):
+            return "interview"
+    return "qa"
+
+
 def normalize_workspace_state(raw_state: dict[str, Any] | None) -> dict[str, Any]:
     if not raw_state:
         return create_default_workspace_state()
@@ -156,6 +185,8 @@ def normalize_workspace_state(raw_state: dict[str, Any] | None) -> dict[str, Any
         "onboarding_completed": bool(raw_state.get("onboarding_completed", False)),
         "active_project_id": str(raw_state.get("active_project_id", "")).strip(),
         "active_conversation_id": str(raw_state.get("active_conversation_id", "")).strip(),
+        "active_project_ids": {},
+        "active_conversation_ids": {},
         "projects": [],
     }
 
@@ -164,6 +195,7 @@ def normalize_workspace_state(raw_state: dict[str, Any] | None) -> dict[str, Any
         project = {
             "id": str(project_data.get("id") or uuid.uuid4().hex),
             "name": str(project_data.get("name") or "未命名项目").strip() or "未命名项目",
+            "mode": "",
             "role_name": str(project_data.get("role_name") or "").strip(),
             "company": str(project_data.get("company") or "").strip(),
             "city": str(project_data.get("city") or "").strip(),
@@ -188,7 +220,19 @@ def normalize_workspace_state(raw_state: dict[str, Any] | None) -> dict[str, Any
             }
             project["conversations"].append(conversation)
 
-        if not project["role_name"]:
+        project["mode"] = _infer_project_mode(project_data, project["conversations"])
+        # 会话模式在创建时确定并跟随项目，旧数据里的历史偏好统一纠正。
+        for conversation in project["conversations"]:
+            conversation["preferred_mode"] = project["mode"]
+        if project["mode"] == "qa":
+            # 问答空间不承载岗位/简历等面试信息，归一化时直接清空。
+            project["role_name"] = UNSET_ROLE_NAME
+            project["company"] = ""
+            project["city"] = ""
+            project["jd_text"] = ""
+            project["resume_text"] = ""
+            project["resume_filename"] = ""
+        elif not project["role_name"]:
             project["role_name"] = _infer_project_role(project["conversations"])
         workspace["projects"].append(project)
 
@@ -196,27 +240,30 @@ def normalize_workspace_state(raw_state: dict[str, Any] | None) -> dict[str, Any
     if not workspace["projects"]:
         return workspace
 
-    if not workspace["active_project_id"]:
-        workspace["active_project_id"] = workspace["projects"][0]["id"]
+    project_map = {project["id"]: project for project in workspace["projects"]}
+    raw_project_ids = raw_state.get("active_project_ids") or {}
+    raw_conversation_ids = raw_state.get("active_conversation_ids") or {}
+    for mode in WORKSPACE_MODES:
+        mapped_project = project_map.get(str(raw_project_ids.get(mode) or "").strip() if isinstance(raw_project_ids, dict) else "")
+        if not mapped_project or mapped_project.get("mode") != mode:
+            continue
+        workspace["active_project_ids"][mode] = mapped_project["id"]
+        mapped_conversation_id = str(raw_conversation_ids.get(mode) or "").strip() if isinstance(raw_conversation_ids, dict) else ""
+        if any(conversation["id"] == mapped_conversation_id for conversation in mapped_project["conversations"]):
+            workspace["active_conversation_ids"][mode] = mapped_conversation_id
 
-    active_project = get_project_by_id(workspace, workspace["active_project_id"])
+    # 全局激活项必须指向真实存在的项目/会话，并同步回对应模式的最近选择。
+    active_project = project_map.get(workspace["active_project_id"])
     if not active_project:
-        active_project = workspace["projects"][0]
-        workspace["active_project_id"] = active_project["id"]
-
-    if not workspace["active_conversation_id"]:
-        for project in workspace["projects"]:
-            if project.get("conversations"):
-                workspace["active_conversation_id"] = project["conversations"][0]["id"]
-                break
-
-    active_conversation = get_conversation_by_id(workspace, workspace["active_conversation_id"])
-    if not active_conversation:
-        for project in workspace["projects"]:
-            if project.get("conversations"):
-                workspace["active_conversation_id"] = project["conversations"][0]["id"]
-                break
-
+        workspace["active_project_id"] = ""
+        workspace["active_conversation_id"] = ""
+        return workspace
+    mode = active_project["mode"]
+    workspace["active_project_ids"][mode] = active_project["id"]
+    if any(conversation["id"] == workspace["active_conversation_id"] for conversation in active_project["conversations"]):
+        workspace["active_conversation_ids"][mode] = workspace["active_conversation_id"]
+    else:
+        workspace["active_conversation_id"] = ""
     return workspace
 
 
@@ -259,34 +306,20 @@ def get_conversation_by_id(workspace: dict[str, Any], conversation_id: str) -> d
 
 
 def get_active_project(workspace: dict[str, Any]) -> dict[str, Any] | None:
-    # 获取当前正在查看的项目；如果 active_project_id 丢失，就兜底到第一个项目。
-    # 没有任何项目时返回 None，由调用方决定如何处理。
-    projects = workspace.get("projects") or []
-    if not projects:
+    # 只返回全局激活的项目，不再兜底到第一个项目：
+    # 项目按模式隔离后，兜底会把另一种模式的项目误当成当前空间。
+    project_id = str(workspace.get("active_project_id") or "").strip()
+    if not project_id:
         return None
-    project = get_project_by_id(workspace, workspace.get("active_project_id", ""))
-    if project:
-        return project
-    project = projects[0]
-    workspace["active_project_id"] = project["id"]
-    return project
+    return get_project_by_id(workspace, project_id)
 
 
 def get_active_conversation(workspace: dict[str, Any]) -> dict[str, Any] | None:
-    # 获取当前正在查看的会话；问答和模拟面试都围绕它继续进行。
-    # 没有任何项目/会话时返回 None，由调用方决定如何处理。
-    conversation = get_conversation_by_id(workspace, workspace.get("active_conversation_id", ""))
-    if conversation:
-        return conversation
-    project = get_active_project(workspace)
-    if not project:
+    # 获取当前正在查看的会话；没有显式激活的会话时返回 None。
+    conversation_id = str(workspace.get("active_conversation_id") or "").strip()
+    if not conversation_id:
         return None
-    conversations = project.get("conversations") or []
-    if not conversations:
-        return None
-    conversation = conversations[0]
-    workspace["active_conversation_id"] = conversation["id"]
-    return conversation
+    return get_conversation_by_id(workspace, conversation_id)
 
 
 def get_active_candidate_state(workspace: dict[str, Any]) -> dict[str, Any]:
@@ -365,6 +398,7 @@ def list_workspace_projects(workspace: dict[str, Any]) -> list[dict[str, Any]]:
             {
                 "id": project["id"],
                 "name": project["name"],
+                "mode": project.get("mode", "qa"),
                 "role_name": project.get("role_name") or UNSET_ROLE_NAME,
                 "company": project.get("company", ""),
                 "city": project.get("city", ""),
