@@ -337,32 +337,66 @@ def list_interview_records(user_id: int) -> list[dict[str, Any]]:
     ]
 
 
-def list_interview_records_page(user_id: int, page: int = 1, page_size: int = 10) -> dict[str, Any]:
+# 历史列表关键词除了匹配岗位和简历文件名，也支持按得分档位标签搜索。
+HISTORY_SCORE_LABEL_CONDITIONS = {
+    "推荐": "score >= 80",
+    "合格": "score >= 60 AND score < 80",
+    "待提升": "score < 60",
+}
+
+
+def _escape_like_value(value: str) -> str:
+    # LIKE 查询里 % 和 _ 是通配符，用户输入需要转义后才能按字面匹配。
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _build_history_keyword_filter(keyword: str) -> tuple[str, list[Any]]:
+    """构造历史记录关键词过滤条件，返回追加到 WHERE 后的 SQL 片段与参数。"""
+    normalized = (keyword or "").strip()
+    if not normalized:
+        return "", []
+    pattern = f"%{_escape_like_value(normalized)}%"
+    conditions = ["role_name LIKE ? ESCAPE '\\'", "resume_filename LIKE ? ESCAPE '\\'"]
+    params: list[Any] = [pattern, pattern]
+    for label, score_condition in HISTORY_SCORE_LABEL_CONDITIONS.items():
+        if normalized in label:
+            conditions.append(f"({score_condition})")
+    return f" AND ({' OR '.join(conditions)})", params
+
+
+def list_interview_records_page(
+    user_id: int,
+    page: int = 1,
+    page_size: int = 10,
+    keyword: str = "",
+) -> dict[str, Any]:
     # 历史记录分页：返回当前页数据和总数，避免一次拉取全部记录。
+    # keyword 由后端统一过滤，保证跨页搜索时总数和分页仍然准确。
     page = max(1, int(page))
     page_size = max(1, min(100, int(page_size)))
     if platform_database_enabled():
         from infrastructure.postgres_auth import list_interview_records_page as pg_list_interview_records_page
 
-        return pg_list_interview_records_page(user_id, page, page_size)
+        return pg_list_interview_records_page(user_id, page, page_size, keyword=keyword)
     offset = (page - 1) * page_size
+    keyword_filter, keyword_params = _build_history_keyword_filter(keyword)
     with _get_connection() as conn:
         total = int(
             conn.execute(
-                "SELECT COUNT(*) AS total FROM interview_records WHERE user_id = ?",
-                (user_id,),
+                f"SELECT COUNT(*) AS total FROM interview_records WHERE user_id = ?{keyword_filter}",
+                (user_id, *keyword_params),
             ).fetchone()["total"]
             or 0
         )
         rows = conn.execute(
-            """
+            f"""
             SELECT id, role_name, resume_filename, score, report_file, created_at, updated_at
             FROM interview_records
-            WHERE user_id = ?
+            WHERE user_id = ?{keyword_filter}
             ORDER BY created_at DESC, id DESC
             LIMIT ? OFFSET ?
             """,
-            (user_id, page_size, offset),
+            (user_id, *keyword_params, page_size, offset),
         ).fetchall()
     records = [
         {

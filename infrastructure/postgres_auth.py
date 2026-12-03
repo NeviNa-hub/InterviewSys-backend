@@ -4,7 +4,7 @@ import secrets
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import and_, delete, func, or_, select
 
 from infrastructure.database import LegacyInterviewRecord, PlatformUser, UserSession, platform_session
 from services.platform_service import fallback_role_for_email
@@ -108,22 +108,52 @@ def list_interview_records(user_id: int) -> list[dict[str, Any]]:
         return [serialize_record(item, detail=False) for item in records]
 
 
-def list_interview_records_page(user_id: int, page: int = 1, page_size: int = 10) -> dict[str, Any]:
-    """分页查询历史面试记录，返回当期数据与总数。"""
+def _build_history_keyword_filter(keyword: str) -> Any:
+    """构造历史记录关键词过滤条件；空关键词返回 None。"""
+    normalized = (keyword or "").strip()
+    if not normalized:
+        return None
+    # 用户输入的 % 和 _ 需要转义，才能按字面内容匹配。
+    escaped = normalized.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    pattern = f"%{escaped}%"
+    score = LegacyInterviewRecord.score
+    conditions = [
+        LegacyInterviewRecord.role_name.ilike(pattern, escape="\\"),
+        LegacyInterviewRecord.resume_filename.ilike(pattern, escape="\\"),
+    ]
+    score_label_conditions = {
+        "推荐": score >= 80,
+        "合格": and_(score >= 60, score < 80),
+        "待提升": score < 60,
+    }
+    for label, condition in score_label_conditions.items():
+        if normalized in label:
+            conditions.append(condition)
+    return or_(*conditions)
+
+
+def list_interview_records_page(
+    user_id: int,
+    page: int = 1,
+    page_size: int = 10,
+    keyword: str = "",
+) -> dict[str, Any]:
+    """分页查询历史面试记录，返回当期数据与总数；关键词过滤在数据库侧完成。"""
     page = max(1, int(page))
     page_size = max(1, min(100, int(page_size)))
     offset = (page - 1) * page_size
+    keyword_filter = _build_history_keyword_filter(keyword)
+    count_statement = select(func.count()).select_from(LegacyInterviewRecord).where(
+        LegacyInterviewRecord.user_id == user_id
+    )
+    records_statement = select(LegacyInterviewRecord).where(LegacyInterviewRecord.user_id == user_id)
+    if keyword_filter is not None:
+        count_statement = count_statement.where(keyword_filter)
+        records_statement = records_statement.where(keyword_filter)
     with platform_session() as session:
-        total = int(
-            session.scalar(
-                select(func.count()).select_from(LegacyInterviewRecord).where(LegacyInterviewRecord.user_id == user_id)
-            )
-            or 0
-        )
+        total = int(session.scalar(count_statement) or 0)
         records = session.scalars(
-            select(LegacyInterviewRecord)
-            .where(LegacyInterviewRecord.user_id == user_id)
-            .order_by(LegacyInterviewRecord.created_at.desc(), LegacyInterviewRecord.id.desc())
+            records_statement.order_by(LegacyInterviewRecord.created_at.desc(), LegacyInterviewRecord.id.desc())
             .limit(page_size)
             .offset(offset)
         ).all()

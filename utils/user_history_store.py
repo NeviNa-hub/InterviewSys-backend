@@ -15,6 +15,9 @@ RESUME_SOURCE_PROJECT = "project"
 RESUME_SOURCE_CONVERSATION = "conversation"
 # 项目空间按工作台模式隔离：问答空间和面试空间互不共享项目和会话。
 WORKSPACE_MODES = ("qa", "interview")
+# 主题模式属于用户级偏好，跟随工作区快照持久化，换设备登录也能恢复。
+THEME_MODES = ("serious", "light", "sprint")
+DEFAULT_THEME_MODE = "serious"
 
 
 def _normalize_user_id(user_id: str) -> str:
@@ -113,6 +116,7 @@ def create_default_workspace_state() -> dict[str, Any]:
         # 按模式记录最近一次使用的项目和会话，切换模式时优先恢复。
         "active_project_ids": {mode: "" for mode in WORKSPACE_MODES},
         "active_conversation_ids": {mode: "" for mode in WORKSPACE_MODES},
+        "preferences": {"theme_mode": DEFAULT_THEME_MODE},
         "projects": [],
     }
 
@@ -169,6 +173,15 @@ def _infer_project_mode(project_data: dict[str, Any], conversations: list[dict[s
     return "qa"
 
 
+def _normalize_preferences(raw_preferences: dict[str, Any] | None) -> dict[str, Any]:
+    # 用户偏好单独归一化：旧工作区没有 preferences 字段时补默认主题。
+    preferences = raw_preferences if isinstance(raw_preferences, dict) else {}
+    theme_mode = str(preferences.get("theme_mode") or "").strip().lower()
+    if theme_mode not in THEME_MODES:
+        theme_mode = DEFAULT_THEME_MODE
+    return {"theme_mode": theme_mode}
+
+
 def normalize_workspace_state(raw_state: dict[str, Any] | None) -> dict[str, Any]:
     if not raw_state:
         return create_default_workspace_state()
@@ -178,6 +191,7 @@ def normalize_workspace_state(raw_state: dict[str, Any] | None) -> dict[str, Any
     if "projects" not in raw_state:
         workspace = create_default_workspace_state()
         workspace["legacy_candidate_state"] = _normalize_candidate_state(raw_state)
+        workspace["preferences"] = _normalize_preferences(raw_state.get("preferences"))
         return workspace
 
     workspace = {
@@ -187,6 +201,7 @@ def normalize_workspace_state(raw_state: dict[str, Any] | None) -> dict[str, Any
         "active_conversation_id": str(raw_state.get("active_conversation_id", "")).strip(),
         "active_project_ids": {},
         "active_conversation_ids": {},
+        "preferences": _normalize_preferences(raw_state.get("preferences")),
         "projects": [],
     }
 
@@ -265,6 +280,13 @@ def normalize_workspace_state(raw_state: dict[str, Any] | None) -> dict[str, Any
     else:
         workspace["active_conversation_id"] = ""
     return workspace
+
+
+def get_theme_mode(workspace: dict[str, Any] | None) -> str:
+    # 统一读取主题偏好；未登录或旧数据缺失时回退默认主题。
+    preferences = (workspace or {}).get("preferences") or {}
+    theme_mode = str(preferences.get("theme_mode") or "").strip().lower()
+    return theme_mode if theme_mode in THEME_MODES else DEFAULT_THEME_MODE
 
 
 def load_user_state(user_id: str) -> dict[str, Any]:

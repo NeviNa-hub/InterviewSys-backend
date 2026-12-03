@@ -55,6 +55,7 @@ from utils.path_tool import get_abs_path
 from utils.user_history_store import (
     RESUME_SOURCE_CONVERSATION,
     RESUME_SOURCE_PROJECT,
+    THEME_MODES,
     UNSET_ROLE_NAME,
     WORKSPACE_MODES,
     create_empty_candidate_state,
@@ -63,6 +64,7 @@ from utils.user_history_store import (
     get_active_project,
     get_conversation_by_id,
     get_project_by_id,
+    get_theme_mode,
     list_workspace_projects,
     resolve_candidate_state,
     update_active_candidate_state,
@@ -183,6 +185,10 @@ class ResumeClearPayload(CandidatePayload):
 
 class WorkspacePreferencePayload(BaseModel):
     completed: bool = True
+
+
+class ThemePreferencePayload(BaseModel):
+    theme_mode: str = ""
 
 
 def get_weather_snapshot() -> dict[str, str]:
@@ -645,6 +651,7 @@ def build_app_payload(user: dict[str, Any] | None) -> dict[str, Any]:
         },
         "weather": get_weather_snapshot(),
         "langsmith": get_langsmith_settings_from_env(),
+        "preferences": {"theme_mode": get_theme_mode(workspace)},
         "meta": {
             "role_options": role_options,
             "qa": QA_WELCOME,
@@ -1101,6 +1108,19 @@ def load_candidate(request: Request, _: CandidatePayload):
     return build_app_payload(user)
 
 
+@app.put("/api/preferences/theme")
+def update_theme_preference(request: Request, payload: ThemePreferencePayload):
+    # 主题模式是用户级偏好，持久化在工作区快照里，bootstrap 时随首屏返回。
+    user = get_current_user(request)
+    theme_mode = (payload.theme_mode or "").strip().lower()
+    if theme_mode not in THEME_MODES:
+        raise HTTPException(status_code=400, detail="不支持的主题模式。")
+    workspace = get_workspace_state_for_user(user)
+    workspace.setdefault("preferences", {})["theme_mode"] = theme_mode
+    persist_workspace_state(user, workspace)
+    return {"theme_mode": theme_mode}
+
+
 @app.post("/api/workspace/onboarding")
 def update_onboarding(request: Request, payload: WorkspacePreferencePayload):
     user = get_current_user(request)
@@ -1486,10 +1506,10 @@ def download_latest_report(request: Request):
 
 
 @app.get("/api/history/interviews")
-def get_history_records(request: Request, page: int = 1, page_size: int = 10):
-    # 历史记录按页返回，分页信息和总数都由后端计算。
+def get_history_records(request: Request, page: int = 1, page_size: int = 10, keyword: str = ""):
+    # 历史记录按页返回，分页信息和总数都由后端计算；keyword 搜索也在后端过滤。
     user = get_current_user(request)
-    return list_interview_records_page(user["id"], page, page_size)
+    return list_interview_records_page(user["id"], page, page_size, keyword=keyword)
 
 
 # ------------------------------
