@@ -61,6 +61,32 @@ class PromptVersionPayload(BaseModel):
     is_active: bool = False
 
 
+def paginate_payload(items: list[Any], page: int, page_size: int) -> dict[str, Any]:
+    """在服务端切片并返回统一的分页元数据（列表本身最多 200 条）。"""
+    page = max(1, int(page))
+    page_size = max(1, min(int(page_size), 200))
+    total = len(items)
+    start = (page - 1) * page_size
+    return {
+        "items": items[start : start + page_size],
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "has_more": start + page_size < total,
+    }
+
+
+def paginated_response(key: str, result: dict[str, Any]) -> dict[str, Any]:
+    """把分页结果整理成 {列表字段, total, page, page_size, has_more} 响应。"""
+    return {
+        key: result["items"],
+        "total": result["total"],
+        "page": result["page"],
+        "page_size": result["page_size"],
+        "has_more": result["has_more"],
+    }
+
+
 def build_platform_router(get_current_user: Callable[..., dict[str, Any]]) -> APIRouter:
     # APIRouter 用于把后台相关接口单独组织起来。
     # main.py 里 app.include_router(...) 后，这些接口都会带上 /api/platform 前缀。
@@ -98,9 +124,10 @@ def build_platform_router(get_current_user: Callable[..., dict[str, Any]]) -> AP
         return {"charts": platform_chart_data(current)}
 
     @router.get("/users")
-    def platform_users(request: Request):
+    def platform_users(request: Request, page: int = 1, page_size: int = 100):
         current = actor(request, {"interviewer", "admin"})
-        return {"users": list_users(current)}
+        # 默认每页 100 条，保持原有列表规模；显式传 page/page_size 时分页返回。
+        return paginated_response("users", paginate_payload(list_users(current, limit=200), page, page_size))
 
     @router.put("/users/{user_id}/role")
     def platform_update_role(request: Request, user_id: int, payload: RolePayload):
@@ -114,9 +141,9 @@ def build_platform_router(get_current_user: Callable[..., dict[str, Any]]) -> AP
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     @router.get("/organizations")
-    def platform_organizations(request: Request):
+    def platform_organizations(request: Request, page: int = 1, page_size: int = 100):
         current = actor(request, {"interviewer", "admin"})
-        return {"organizations": list_organizations(current)}
+        return paginated_response("organizations", paginate_payload(list_organizations(current), page, page_size))
 
     @router.post("/organizations")
     def platform_create_organization(request: Request, payload: OrganizationPayload):
@@ -127,9 +154,9 @@ def build_platform_router(get_current_user: Callable[..., dict[str, Any]]) -> AP
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @router.get("/agent-runs")
-    def platform_agent_runs(request: Request):
+    def platform_agent_runs(request: Request, page: int = 1, page_size: int = 50):
         current = actor(request, {"interviewer", "admin"})
-        return {"runs": list_agent_runs(current)}
+        return paginated_response("runs", paginate_payload(list_agent_runs(current, limit=200), page, page_size))
 
     @router.get("/agent-runs/{run_id}")
     def agent_run_detail(request: Request, run_id: str):
@@ -163,14 +190,14 @@ def build_platform_router(get_current_user: Callable[..., dict[str, Any]]) -> AP
         return {"metrics": list_evaluation_metrics(current)}
 
     @router.get("/interview-tasks")
-    def platform_interview_tasks(request: Request):
+    def platform_interview_tasks(request: Request, page: int = 1, page_size: int = 100):
         current = actor(request, {"interviewer", "admin"})
-        return {"tasks": list_interview_tasks(current)}
+        return paginated_response("tasks", paginate_payload(list_interview_tasks(current, limit=200), page, page_size))
 
     @router.get("/reports")
-    def platform_reports(request: Request):
+    def platform_reports(request: Request, page: int = 1, page_size: int = 100):
         current = actor(request, {"interviewer", "admin"})
-        return {"reports": list_interview_reports(current)}
+        return paginated_response("reports", paginate_payload(list_interview_reports(current, limit=200), page, page_size))
 
     @router.get("/configuration")
     def platform_configuration(request: Request):

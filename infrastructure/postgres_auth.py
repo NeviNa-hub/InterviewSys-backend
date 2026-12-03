@@ -4,7 +4,7 @@ import secrets
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 
 from infrastructure.database import LegacyInterviewRecord, PlatformUser, UserSession, platform_session
 from services.platform_service import fallback_role_for_email
@@ -77,6 +77,35 @@ def list_interview_records(user_id: int) -> list[dict[str, Any]]:
             .order_by(LegacyInterviewRecord.created_at.desc())
         ).all()
         return [serialize_record(item, detail=False) for item in records]
+
+
+def list_interview_records_page(user_id: int, page: int = 1, page_size: int = 10) -> dict[str, Any]:
+    """分页查询历史面试记录，返回当期数据与总数。"""
+    page = max(1, int(page))
+    page_size = max(1, min(100, int(page_size)))
+    offset = (page - 1) * page_size
+    with platform_session() as session:
+        total = int(
+            session.scalar(
+                select(func.count()).select_from(LegacyInterviewRecord).where(LegacyInterviewRecord.user_id == user_id)
+            )
+            or 0
+        )
+        records = session.scalars(
+            select(LegacyInterviewRecord)
+            .where(LegacyInterviewRecord.user_id == user_id)
+            .order_by(LegacyInterviewRecord.created_at.desc(), LegacyInterviewRecord.id.desc())
+            .limit(page_size)
+            .offset(offset)
+        ).all()
+        items = [serialize_record(item, detail=False) for item in records]
+    return {
+        "records": items,
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "has_more": offset + len(items) < total,
+    }
 
 
 def get_interview_record(user_id: int, record_id: int) -> dict[str, Any] | None:

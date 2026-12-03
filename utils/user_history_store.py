@@ -52,6 +52,9 @@ def create_empty_candidate_state() -> dict[str, Any]:
         "resume_filename": "",
         "resume_source": RESUME_SOURCE_PROJECT,
         "interview_score": 0,
+        # 面试启动/报告生成转为后台任务后，记录进行中的 run_id，重复点击可复用任务。
+        "pending_start_run_id": "",
+        "pending_report_run_id": "",
         # 多 Agent 的中间产物统一放在 interview_state 里，方便持久化和历史恢复。
         "interview_state": {
             "multi_agent": {

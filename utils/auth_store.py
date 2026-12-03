@@ -305,6 +305,54 @@ def list_interview_records(user_id: int) -> list[dict[str, Any]]:
     ]
 
 
+def list_interview_records_page(user_id: int, page: int = 1, page_size: int = 10) -> dict[str, Any]:
+    # 历史记录分页：返回当前页数据和总数，避免一次拉取全部记录。
+    page = max(1, int(page))
+    page_size = max(1, min(100, int(page_size)))
+    if platform_database_enabled():
+        from infrastructure.postgres_auth import list_interview_records_page as pg_list_interview_records_page
+
+        return pg_list_interview_records_page(user_id, page, page_size)
+    offset = (page - 1) * page_size
+    with _get_connection() as conn:
+        total = int(
+            conn.execute(
+                "SELECT COUNT(*) AS total FROM interview_records WHERE user_id = ?",
+                (user_id,),
+            ).fetchone()["total"]
+            or 0
+        )
+        rows = conn.execute(
+            """
+            SELECT id, role_name, resume_filename, score, report_file, created_at, updated_at
+            FROM interview_records
+            WHERE user_id = ?
+            ORDER BY created_at DESC, id DESC
+            LIMIT ? OFFSET ?
+            """,
+            (user_id, page_size, offset),
+        ).fetchall()
+    records = [
+        {
+            "id": row["id"],
+            "role_name": row["role_name"],
+            "resume_filename": row["resume_filename"],
+            "score": row["score"],
+            "report_file": row["report_file"],
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+        for row in rows
+    ]
+    return {
+        "records": records,
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "has_more": offset + len(records) < total,
+    }
+
+
 def get_interview_record(user_id: int, record_id: int) -> dict[str, Any] | None:
     # 返回单条完整记录，给历史详情和恢复逻辑使用。
     if platform_database_enabled():

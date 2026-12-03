@@ -40,6 +40,7 @@ from utils.auth_store import (
     get_user_by_session,
     init_db,
     list_interview_records,
+    list_interview_records_page,
     verify_user,
 )
 from utils.file_handler import extract_text_from_file, save_binary_file
@@ -337,6 +338,8 @@ def persist_candidate_state(user: dict[str, Any], state: dict[str, Any]) -> None
             "interview_state": state.get("interview_state", {}),
             "pending_run_id": state.get("pending_run_id", ""),
             "last_completed_run_id": state.get("last_completed_run_id", ""),
+            "pending_start_run_id": state.get("pending_start_run_id", ""),
+            "pending_report_run_id": state.get("pending_report_run_id", ""),
         },
         conversation_id=state.get("conversation_id"),
     )
@@ -345,6 +348,243 @@ def persist_candidate_state(user: dict[str, Any], state: dict[str, Any]) -> None
         project = get_project_by_id(workspace, str(state.get("project_id") or "")) or get_active_project(workspace)
         project["role_name"] = role_name
     save_workspace(user, workspace)
+
+
+# 面试启动（生成首个问题）和报告生成耗时较长（实测约 3 分钟 / 10 分钟），
+# 统一改为“后台线程执行 + run_id 轮询”，HTTP 请求立即返回，避免网关或浏览器超时。
+INTERVIEW_START_WORKFLOW = "interview_start"
+INTERVIEW_REPORT_WORKFLOW = "interview_report"
+# 重复点击时用该锁串行创建任务，避免并发请求产生两个重复后台任务。
+_interview_job_lock = threading.Lock()
+
+
+def persist_conversation_state_patch(user: dict[str, Any], conversation_id: str, patch: dict[str, Any]) -> None:
+    """按会话 ID 定向写入字段，避免后台任务完成时覆盖用户此间修改的其他内容。"""
+    if not conversation_id:
+        raise ValueError("缺少会话标识，无法保存后台任务结果。")
+    workspace = get_workspace_state_for_user(user)
+    conversation = get_conversation_by_id(workspace, conversation_id)
+    if not conversation:
+        raise ValueError("原会话已删除，无法保存后台任务结果。")
+    # 在会话最新状态上合并补丁，而不是整份覆盖，保留期间新增的问答、简历等修改。
+    state = dict(conversation.get("state") or {})
+    state.update(patch)
+    update_active_candidate_state(workspace, state, conversation_id=conversation_id)
+    save_workspace(user, workspace)
+
+
+def get_running_interview_job(candidate_state: dict[str, Any], workflow: str, pending_field: str) -> str:
+    """返回当前会话仍在运行的同类后台任务 ID，供重复提交时复用。"""
+    run_id = str(candidate_state.get(pending_field) or "").strip()
+    if not run_id:
+        return ""
+    run = agent_run_store.get(run_id)
+    if not run or run.get("status") != "running" or run.get("workflow") != workflow:
+        return ""
+    run_conversation_id = str((run.get("input") or {}).get("conversation_id") or "")
+    if run_conversation_id != str(candidate_state.get("conversation_id") or ""):
+        return ""
+    return run_id
+
+
+def build_interview_job_status(user: dict[str, Any], run_id: str, workflow: str) -> dict[str, Any]:
+    """构建面试后台任务的轮询响应；完成时返回当前会话最新 candidate。"""
+    profile = ensure_platform_user(user)
+    run = agent_run_store.get(run_id)
+    if not run or run.get("workflow") != workflow:
+        raise HTTPException(status_code=404, detail="任务不存在或已过期。")
+    if not can_access_agent_run(profile, run):
+        raise HTTPException(status_code=403, detail="无权查看该任务状态。")
+    status = str(run.get("status") or "running")
+    payload: dict[str, Any] = {"run_id": run_id, "status": status, "node": run.get("current_node", "")}
+    if status == "failed":
+        payload["detail"] = str(run.get("error") or "任务执行失败，请稍后重试。")
+        return payload
+    if status == "cancelled":
+        payload["detail"] = "任务已取消。"
+        return payload
+    if status != "completed":
+        return payload
+    run_conversation_id = str((run.get("input") or {}).get("conversation_id") or "")
+    candidate_state = load_candidate_state_for_user(user)
+    if run_conversation_id and candidate_state.get("conversation_id") != run_conversation_id:
+        payload["detail"] = "任务已完成，请切换回原面试会话查看结果。"
+        return payload
+    payload["candidate"] = candidate_state
+    return payload
+
+
+def run_interview_start_job(
+    user: dict[str, Any],
+    run_id: str,
+    candidate_state: dict[str, Any],
+    selected_role: str,
+    profile: dict[str, Any],
+) -> None:
+    """后台执行面试启动（生成首个问题），完成后按发起会话定向落库。"""
+    conversation_id = str(candidate_state.get("conversation_id") or "")
+    try:
+        with tracing_context_if_enabled(
+            "start_interview",
+            tags=["interview-mode", "start"],
+            metadata={"user_id": user["email"], "role": selected_role},
+        ):
+            template_profile = get_interview_template_profile(profile, selected_role)
+            if template_profile.get("dimensions") or template_profile.get("question_bank"):
+                get_service().role_manager.set_runtime_profile(
+                    selected_role,
+                    template_profile.get("dimensions", []),
+                    [item.get("name", "") for item in template_profile.get("dimensions", [])],
+                    template_profile.get("question_bank", []),
+                )
+            try:
+                start_result = get_service().start_role_interview(
+                    selected_role,
+                    candidate_state.get("interview_history", []),
+                    candidate_state.get("resume_text", ""),
+                    candidate_state.get("resume_filename", ""),
+                    {
+                        "user_id": user["email"],
+                        "platform_user_id": profile.get("platform_user_id", profile.get("id")),
+                        "organization_id": profile.get("organization_id"),
+                    },
+                )
+            except Exception as exc:
+                logger.exception("Failed to generate the first interview question, falling back to role template: %s", exc)
+                fallback_state = get_service().state_machine.start_interview(selected_role)
+                fallback_question = role_manager.get_first_question(selected_role)
+                fallback_state = get_service().state_machine.update_current_question(fallback_state, fallback_question)
+                fallback_state.setdefault("multi_agent", {})
+                fallback_state["fallback_reason"] = "first_question_generation_failed"
+                start_result = {
+                    "question": fallback_question,
+                    "question_to_record": fallback_question,
+                    "state": fallback_state,
+                    "evidence": [],
+                }
+
+        # 本轮岗位与简历来源随面试快照保存，之后修改项目默认值不会改写历史练习。
+        start_result["state"]["project_profile"] = {
+            "role_name": selected_role,
+            "company": candidate_state.get("project_company", ""),
+            "city": candidate_state.get("project_city", ""),
+            "jd_text": candidate_state.get("project_jd_text", ""),
+        }
+        start_result["state"]["resume_source"] = candidate_state.get("resume_source", RESUME_SOURCE_PROJECT)
+        first_question = start_result["question"]
+        try:
+            task_id = create_interview_task(profile, selected_role)
+        except Exception as exc:
+            logger.warning("Failed to create interview task, continuing without dashboard task: %s", exc)
+            task_id = None
+        start_result["state"]["interview_task_id"] = task_id
+        if template_profile:
+            configured_plan = template_profile.get("dimensions", [])
+            if not configured_plan and template_profile.get("question_bank"):
+                seen_dimensions: set[str] = set()
+                configured_plan = []
+                for item in template_profile.get("question_bank", []):
+                    dimension_name = str(item.get("dimension", "")).strip()
+                    if dimension_name and dimension_name not in seen_dimensions:
+                        seen_dimensions.add(dimension_name)
+                        configured_plan.append(
+                            {
+                                "name": dimension_name,
+                                "focus": f"{dimension_name} 相关能力、项目经验与问题解决思路",
+                            }
+                        )
+            start_result["state"].setdefault("multi_agent", {})
+            start_result["state"]["multi_agent"]["template_profile"] = template_profile
+            start_result["state"]["multi_agent"].setdefault("interview_plan", configured_plan)
+            start_result["state"]["multi_agent"].setdefault("question_bank", template_profile.get("question_bank", []))
+            start_result["state"]["configured_question_count"] = template_profile.get("question_count", 8)
+        try:
+            record_interview_question(task_id, first_question, start_result.get("evidence", []))
+        except Exception as exc:
+            logger.warning("Failed to record first interview question: %s", exc)
+        opener = (
+            f"你好，我们今天面试的岗位是 {selected_role}。"
+            + ("我也会结合你上传的简历来提问。\n\n" if candidate_state.get("resume_text") else "我们先按岗位要求展开。\n\n")
+            + first_question
+        )
+        patch = {
+            "interview_history": [{"role": "assistant", "content": opener, "status": "done"}],
+            "interview_questions": [str(start_result.get("question_to_record", first_question)).strip() or first_question],
+            "interview_report": "",
+            "interview_report_file": "",
+            "latest_report_record_id": None,
+            "interview_score": 0,
+            "interview_started": True,
+            "interview_finished": False,
+            "interview_state": start_result["state"],
+            "pending_start_run_id": "",
+        }
+        persist_conversation_state_patch(user, conversation_id, patch)
+        agent_run_store.append_event(run_id, "run_finished", "workflow", result={"conversation_id": conversation_id})
+    except Exception as exc:
+        logger.exception("Failed to run interview start job %s: %s", run_id, exc)
+        try:
+            persist_conversation_state_patch(user, conversation_id, {"pending_start_run_id": ""})
+        except Exception as persist_exc:
+            logger.warning("Failed to clear pending start run id for conversation %s: %s", conversation_id, persist_exc)
+        agent_run_store.append_event(run_id, "run_error", "workflow", detail="面试启动失败，请稍后重试。")
+
+
+def run_interview_report_job(user: dict[str, Any], run_id: str, candidate_state: dict[str, Any]) -> None:
+    """后台执行面试报告生成，完成后按发起会话定向落库。"""
+    conversation_id = str(candidate_state.get("conversation_id") or "")
+    try:
+        with tracing_context_if_enabled(
+            "interview_report",
+            tags=["interview-mode", "report"],
+            metadata={"user_id": user["email"], "role": candidate_state.get("interview_state", {}).get("target_role", "")},
+        ):
+            candidate_state["interview_score"] = get_service().calculate_interview_score(
+                candidate_state.get("interview_state", {}),
+                candidate_state.get("interview_history", []),
+            )
+            candidate_state["interview_report"] = get_service().generate_report(
+                candidate_state.get("interview_history", []),
+                candidate_state.get("interview_questions", []),
+                candidate_state.get("interview_state", {}),
+            )
+            candidate_state["interview_report_file"] = save_interview_report_file(candidate_state)
+            candidate_state["latest_report_record_id"] = create_interview_record(
+                user_id=user["id"],
+                role_name=candidate_state.get("interview_state", {}).get("target_role", ""),
+                resume_filename=candidate_state.get("interview_state", {}).get(
+                    "resume_filename",
+                    candidate_state.get("resume_filename", ""),
+                ),
+                score=candidate_state.get("interview_score", 0),
+                report_text=candidate_state.get("interview_report", ""),
+                report_file=candidate_state.get("interview_report_file", ""),
+                history_json=json.dumps(candidate_state.get("interview_history", []), ensure_ascii=False),
+                interview_state_json=json.dumps(candidate_state.get("interview_state", {}), ensure_ascii=False),
+            )
+            finalize_interview_task(
+                candidate_state.get("interview_state", {}).get("interview_task_id"),
+                candidate_state["interview_score"],
+                candidate_state["interview_report"],
+                candidate_state["interview_report_file"],
+                candidate_state.get("interview_state", {}).get("multi_agent", {}).get("last_evidence", []),
+            )
+        patch = {
+            "interview_score": candidate_state["interview_score"],
+            "interview_report": candidate_state["interview_report"],
+            "interview_report_file": candidate_state["interview_report_file"],
+            "latest_report_record_id": candidate_state["latest_report_record_id"],
+            "pending_report_run_id": "",
+        }
+        persist_conversation_state_patch(user, conversation_id, patch)
+        agent_run_store.append_event(run_id, "run_finished", "workflow", result={"conversation_id": conversation_id})
+    except Exception as exc:
+        logger.exception("Failed to run interview report job %s: %s", run_id, exc)
+        try:
+            persist_conversation_state_patch(user, conversation_id, {"pending_report_run_id": ""})
+        except Exception as persist_exc:
+            logger.warning("Failed to clear pending report run id for conversation %s: %s", conversation_id, persist_exc)
+        agent_run_store.append_event(run_id, "run_error", "workflow", detail="报告生成失败，请稍后重试。")
 
 
 def build_user_profile(user: dict[str, Any] | None, profile: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -1006,8 +1246,8 @@ def clear_resume(request: Request, payload: ResumeClearPayload):
 # ------------------------------
 @app.post("/api/interview/start")
 def start_interview(request: Request, payload: InterviewStartPayload):
-    # 开始面试时，后端会初始化 interview_state，
-    # 并生成第一句“开场白 + 首个问题”。
+    # 首个问题需要模型生成（实测约 3 分钟），改为后台任务：
+    # 接口立即返回 run_id，前端轮询 /api/interview/start/status 获取结果。
     user = get_current_user(request)
     candidate_state = load_candidate_state_for_user(user)
     ensure_project_selected(candidate_state)
@@ -1015,104 +1255,37 @@ def start_interview(request: Request, payload: InterviewStartPayload):
     if project_role == UNSET_ROLE_NAME:
         project_role = ""
     selected_role = payload.role.strip() or project_role or "通用技术岗位"
-    candidate_state["project_role_name"] = selected_role
     profile = ensure_platform_user(user)
 
-    with tracing_context_if_enabled(
-        "start_interview",
-        tags=["interview-mode", "start"],
-        metadata={"user_id": user["email"], "role": selected_role},
-    ):
-        template_profile = get_interview_template_profile(profile, selected_role)
-        if template_profile.get("dimensions") or template_profile.get("question_bank"):
-            get_service().role_manager.set_runtime_profile(
-                selected_role,
-                template_profile.get("dimensions", []),
-                [item.get("name", "") for item in template_profile.get("dimensions", [])],
-                template_profile.get("question_bank", []),
-            )
-        try:
-            start_result = get_service().start_role_interview(
-                selected_role,
-                candidate_state.get("interview_history", []),
-                candidate_state.get("resume_text", ""),
-                candidate_state.get("resume_filename", ""),
-                {
-                    "user_id": user["email"],
-                    "platform_user_id": profile.get("platform_user_id", profile.get("id")),
-                    "organization_id": profile.get("organization_id"),
-                },
-            )
-        except Exception as exc:
-            logger.exception("Failed to generate the first interview question, falling back to role template: %s", exc)
-            fallback_state = get_service().state_machine.start_interview(selected_role)
-            fallback_question = role_manager.get_first_question(selected_role)
-            fallback_state = get_service().state_machine.update_current_question(fallback_state, fallback_question)
-            fallback_state.setdefault("multi_agent", {})
-            fallback_state["fallback_reason"] = "first_question_generation_failed"
-            start_result = {
-                "question": fallback_question,
-                "question_to_record": fallback_question,
-                "state": fallback_state,
-                "evidence": [],
-            }
+    with _interview_job_lock:
+        # 同一会话已有启动任务时直接复用，避免重复点击产生两个后台任务。
+        running_run_id = get_running_interview_job(candidate_state, INTERVIEW_START_WORKFLOW, "pending_start_run_id")
+        if running_run_id:
+            return {"status": "running", "run_id": running_run_id}
+        candidate_state["project_role_name"] = selected_role
+        run_id = agent_run_store.create(
+            INTERVIEW_START_WORKFLOW,
+            profile.get("platform_user_id", profile.get("id")),
+            profile.get("organization_id"),
+            {"role": selected_role, "conversation_id": candidate_state.get("conversation_id")},
+        )
+        candidate_state["pending_start_run_id"] = run_id
+        persist_candidate_state(user, candidate_state)
 
-    # 本轮岗位与简历来源随面试快照保存，之后修改项目默认值不会改写历史练习。
-    start_result["state"]["project_profile"] = {
-        "role_name": selected_role,
-        "company": candidate_state.get("project_company", ""),
-        "city": candidate_state.get("project_city", ""),
-        "jd_text": candidate_state.get("project_jd_text", ""),
-    }
-    start_result["state"]["resume_source"] = candidate_state.get("resume_source", RESUME_SOURCE_PROJECT)
-    first_question = start_result["question"]
-    try:
-        task_id = create_interview_task(profile, selected_role)
-    except Exception as exc:
-        logger.warning("Failed to create interview task, continuing without dashboard task: %s", exc)
-        task_id = None
-    start_result["state"]["interview_task_id"] = task_id
-    if template_profile:
-        configured_plan = template_profile.get("dimensions", [])
-        if not configured_plan and template_profile.get("question_bank"):
-            seen_dimensions: set[str] = set()
-            configured_plan = []
-            for item in template_profile.get("question_bank", []):
-                dimension_name = str(item.get("dimension", "")).strip()
-                if dimension_name and dimension_name not in seen_dimensions:
-                    seen_dimensions.add(dimension_name)
-                    configured_plan.append(
-                        {
-                            "name": dimension_name,
-                            "focus": f"{dimension_name} 相关能力、项目经验与问题解决思路",
-                        }
-                    )
-        start_result["state"].setdefault("multi_agent", {})
-        start_result["state"]["multi_agent"]["template_profile"] = template_profile
-        start_result["state"]["multi_agent"].setdefault("interview_plan", configured_plan)
-        start_result["state"]["multi_agent"].setdefault("question_bank", template_profile.get("question_bank", []))
-        start_result["state"]["configured_question_count"] = template_profile.get("question_count", 8)
-    try:
-        record_interview_question(task_id, first_question, start_result.get("evidence", []))
-    except Exception as exc:
-        logger.warning("Failed to record first interview question: %s", exc)
-    opener = (
-        f"你好，我们今天面试的岗位是 {selected_role}。"
-        + ("我也会结合你上传的简历来提问。\n\n" if candidate_state.get("resume_text") else "我们先按岗位要求展开。\n\n")
-        + first_question
-    )
+    threading.Thread(
+        target=run_interview_start_job,
+        args=(user, run_id, candidate_state, selected_role, profile),
+        name=f"interview-start-{run_id[:8]}",
+        daemon=True,
+    ).start()
+    return {"status": "running", "run_id": run_id}
 
-    candidate_state["interview_history"] = [{"role": "assistant", "content": opener, "status": "done"}]
-    candidate_state["interview_questions"] = [str(start_result.get("question_to_record", first_question)).strip() or first_question]
-    candidate_state["interview_report"] = ""
-    candidate_state["interview_report_file"] = ""
-    candidate_state["latest_report_record_id"] = None
-    candidate_state["interview_score"] = 0
-    candidate_state["interview_started"] = True
-    candidate_state["interview_finished"] = False
-    candidate_state["interview_state"] = start_result["state"]
-    persist_candidate_state(user, candidate_state)
-    return {"candidate": candidate_state, "reply": opener}
+
+@app.get("/api/interview/start/status")
+def get_interview_start_status(request: Request, run_id: str):
+    # 轮询面试启动任务：running 时前端继续等待，completed 时返回最新 candidate。
+    user = get_current_user(request)
+    return build_interview_job_status(user, run_id, INTERVIEW_START_WORKFLOW)
 
 
 @app.post("/api/interview/end")
@@ -1135,57 +1308,39 @@ def end_interview(request: Request, _: CandidatePayload):
 
 @app.post("/api/interview/report")
 def generate_report(request: Request, _: GenerateReportPayload):
-    # 报告生成阶段会完成：
-    # 1. 计算分数
-    # 2. 生成报告文本
-    # 3. 落地成 Markdown 文件
-    # 4. 同时写入 SQLite 历史记录
+    # 报告需要汇总整场对话（实测约 10 分钟），同样改为后台任务：
+    # 接口立即返回 run_id，前端轮询 /api/interview/report/status 获取结果。
     user = get_current_user(request)
     candidate_state = load_candidate_state_for_user(user)
+    profile = ensure_platform_user(user)
 
-    with tracing_context_if_enabled(
-        "interview_report",
-        tags=["interview-mode", "report"],
-        metadata={"user_id": user["email"], "role": candidate_state.get("interview_state", {}).get("target_role", "")},
-    ):
-        candidate_state["interview_score"] = get_service().calculate_interview_score(
-            candidate_state.get("interview_state", {}),
-            candidate_state.get("interview_history", []),
+    with _interview_job_lock:
+        running_run_id = get_running_interview_job(candidate_state, INTERVIEW_REPORT_WORKFLOW, "pending_report_run_id")
+        if running_run_id:
+            return {"status": "running", "run_id": running_run_id}
+        run_id = agent_run_store.create(
+            INTERVIEW_REPORT_WORKFLOW,
+            profile.get("platform_user_id", profile.get("id")),
+            profile.get("organization_id"),
+            {"conversation_id": candidate_state.get("conversation_id")},
         )
-        candidate_state["interview_report"] = get_service().generate_report(
-            candidate_state.get("interview_history", []),
-            candidate_state.get("interview_questions", []),
-            candidate_state.get("interview_state", {}),
-        )
-        candidate_state["interview_report_file"] = save_interview_report_file(candidate_state)
-        candidate_state["latest_report_record_id"] = create_interview_record(
-            user_id=user["id"],
-            role_name=candidate_state.get("interview_state", {}).get("target_role", ""),
-            resume_filename=candidate_state.get("interview_state", {}).get(
-                "resume_filename",
-                candidate_state.get("resume_filename", ""),
-            ),
-            score=candidate_state.get("interview_score", 0),
-            report_text=candidate_state.get("interview_report", ""),
-            report_file=candidate_state.get("interview_report_file", ""),
-            history_json=json.dumps(candidate_state.get("interview_history", []), ensure_ascii=False),
-            interview_state_json=json.dumps(candidate_state.get("interview_state", {}), ensure_ascii=False),
-        )
-        finalize_interview_task(
-            candidate_state.get("interview_state", {}).get("interview_task_id"),
-            candidate_state["interview_score"],
-            candidate_state["interview_report"],
-            candidate_state["interview_report_file"],
-            candidate_state.get("interview_state", {}).get("multi_agent", {}).get("last_evidence", []),
-        )
+        candidate_state["pending_report_run_id"] = run_id
+        persist_candidate_state(user, candidate_state)
 
-    persist_candidate_state(user, candidate_state)
-    return {
-        "candidate": candidate_state,
-        "report": candidate_state["interview_report"],
-        "report_file": candidate_state["interview_report_file"],
-        "record_id": candidate_state["latest_report_record_id"],
-    }
+    threading.Thread(
+        target=run_interview_report_job,
+        args=(user, run_id, candidate_state),
+        name=f"interview-report-{run_id[:8]}",
+        daemon=True,
+    ).start()
+    return {"status": "running", "run_id": run_id}
+
+
+@app.get("/api/interview/report/status")
+def get_interview_report_status(request: Request, run_id: str):
+    # 轮询报告生成任务：running 时前端继续等待，completed 时返回最新 candidate。
+    user = get_current_user(request)
+    return build_interview_job_status(user, run_id, INTERVIEW_REPORT_WORKFLOW)
 
 
 @app.get("/api/interview/report/download")
@@ -1199,9 +1354,10 @@ def download_latest_report(request: Request):
 
 
 @app.get("/api/history/interviews")
-def get_history_records(request: Request):
+def get_history_records(request: Request, page: int = 1, page_size: int = 10):
+    # 历史记录按页返回，分页信息和总数都由后端计算。
     user = get_current_user(request)
-    return {"records": list_interview_records(user["id"])}
+    return list_interview_records_page(user["id"], page, page_size)
 
 
 # ------------------------------
