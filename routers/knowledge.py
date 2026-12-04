@@ -47,6 +47,13 @@ def owned(db, model, key, owner):
     return item
 
 
+def delete_document_chunks(store, where):
+    # 当前 LangChain Chroma 适配器只将 ids 传给底层集合。
+    vector_ids = store.vector_store.get(where=where, include=[])["ids"]
+    if vector_ids:
+        store.vector_store.delete(ids=vector_ids)
+
+
 def original(doc):
     path = Path((doc.metadata_json or {}).get("source_path", "")).resolve()
     root = Path(get_abs_path("data/uploaded_knowledge")).resolve()
@@ -136,7 +143,7 @@ def make_knowledge_router(current_user):
                 saved.append(name)
             except Exception:
                 if path.is_file():
-                    store.vector_store.delete(where={"document_key": key})
+                    delete_document_chunks(store, {"document_key": key})
                     path.unlink(missing_ok=True)
                 raise
         return {"count": len(saved), "names": saved}
@@ -161,7 +168,7 @@ def make_knowledge_router(current_user):
             meta = doc.metadata_json or {}
             token = meta.get("document_key")
             where = {"document_key": token} if token else {"$and": [{"file_md5": doc.checksum}, {"user_id": account[1]}]}
-            VectorStoreService().vector_store.delete(where=where)
+            delete_document_chunks(VectorStoreService(), where)
             if token:
                 path = Path(get_abs_path("data/uploaded_knowledge")) / token / Path(doc.filename).name
                 path.unlink(missing_ok=True)
