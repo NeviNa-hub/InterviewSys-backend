@@ -98,6 +98,10 @@ class AgentRunStore:
         return bool((self.get(run_id) or {}).get("cancelled"))
 
     def get(self, run_id: str) -> dict[str, Any] | None:
+        from core.task_queue import task_queue
+        durable = task_queue.get(run_id)
+        if durable is not None:
+            return durable
         if self._redis is not None:
             raw = self._redis.get(f"agent-run:{run_id}")
             if raw:
@@ -123,6 +127,8 @@ class AgentRunStore:
         return [{key: value for key, value in item.items() if key != "events"} for item in values[:limit]]
 
     def _write(self, run_id: str, state: dict[str, Any]) -> None:
+        from core.task_queue import task_queue
+        task_queue.save(run_id, state)
         if self._redis is not None:
             self._redis.setex(
                 f"agent-run:{run_id}",

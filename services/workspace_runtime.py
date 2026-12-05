@@ -390,7 +390,7 @@ def run_interview_start_job(
         start_result["state"]["resume_source"] = candidate_state.get("resume_source", RESUME_SOURCE_PROJECT)
         first_question = start_result["question"]
         try:
-            task_id = create_interview_task(profile, selected_role)
+            task_id = create_interview_task(profile, selected_role, conversation_id, run_id=run_id)
         except Exception as exc:
             logger.warning("Failed to create interview task, continuing without dashboard task: %s", exc)
             task_id = None

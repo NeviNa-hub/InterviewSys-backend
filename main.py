@@ -1,3 +1,5 @@
+from core.task_queue import task_queue
+from services.workspace_runtime import run_interview_start_job, run_interview_report_job
 import os
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
@@ -36,7 +38,11 @@ async def lifespan(_: FastAPI):
             "平台数据库连接失败。开发模式请设置 ENABLE_PLATFORM_DB=false；"
             "启用正式模式前请先启动 MySQL，并创建 DATABASE_URL 指定的数据库。"
         ) from exc
-    yield
+    task_queue.start({"start": run_interview_start_job, "report": run_interview_report_job})
+    try:
+        yield
+    finally:
+        task_queue.stop()
 
 
 app = FastAPI(title="智能面试辅导系统 API", version="3.0.0", lifespan=lifespan)

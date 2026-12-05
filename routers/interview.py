@@ -1,3 +1,4 @@
+from core.task_queue import task_queue
 import asyncio
 import os
 import threading
@@ -84,12 +85,7 @@ def start_interview(request: Request, payload: InterviewStartPayload):
         candidate_state["pending_start_run_id"] = run_id
         persist_candidate_state(user, candidate_state)
 
-    threading.Thread(
-        target=run_interview_start_job,
-        args=(user, run_id, candidate_state, selected_role, profile),
-        name=f"interview-start-{run_id[:8]}",
-        daemon=True,
-    ).start()
+    task_queue.enqueue(run_id, "start", [user, run_id, candidate_state, selected_role, profile], agent_run_store.get(run_id))
     return {"status": "running", "run_id": run_id}
 
 
@@ -151,12 +147,7 @@ def generate_report(request: Request, _: GenerateReportPayload):
         candidate_state["pending_report_run_id"] = run_id
         persist_candidate_state(user, candidate_state)
 
-    threading.Thread(
-        target=run_interview_report_job,
-        args=(user, run_id, candidate_state),
-        name=f"interview-report-{run_id[:8]}",
-        daemon=True,
-    ).start()
+    task_queue.enqueue(run_id, "report", [user, run_id, candidate_state], agent_run_store.get(run_id))
     return {"status": "running", "run_id": run_id}
 
 

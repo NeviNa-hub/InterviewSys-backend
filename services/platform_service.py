@@ -469,11 +469,16 @@ def register_knowledge_documents(actor: dict[str, Any], documents: list[dict[str
             )
 
 
-def create_interview_task(actor: dict[str, Any], role_name: str, conversation_id: str | None = None) -> int | None:
+def create_interview_task(actor: dict[str, Any], role_name: str, conversation_id: str | None = None, run_id: str = "") -> int | None:
     """Create the normalized interview record used by the enterprise dashboard."""
     if not platform_database_enabled():
         return None
     with platform_session() as session:
+        # 在同一事务中关联运行和任务，进程重试时复用已创建的任务。
+        run = session.get(AgentRun, run_id) if run_id else None
+        existing_id = (run.input_json or {}).get("interview_task_id") if run else None
+        if existing_id:
+            return int(existing_id)
         task = InterviewTask(
             candidate_user_id=int(actor["platform_user_id"]),
             organization_id=actor.get("organization_id"),
@@ -483,6 +488,8 @@ def create_interview_task(actor: dict[str, Any], role_name: str, conversation_id
         )
         session.add(task)
         session.flush()
+        if run:
+            run.input_json = {**(run.input_json or {}), "interview_task_id": int(task.id)}
         return int(task.id)
 
 
