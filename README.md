@@ -14,16 +14,25 @@
 
 | 路径 | 职责 |
 |---|---|
-| `main.py` | 应用入口、生命周期、中间件与路由注册 |
-| `routers/` | 认证、工作区、问答、面试、历史记录、知识库与管理后台接口 |
-| `schemas/` | 工作台 API 请求校验模型 |
-| `database.py`、`models/` | 数据库会话；按认证、工作区、面试、知识库、配置和观测拆分表模型 |
-| `crud/` | 认证记录与工作区状态读取、持久化 |
-| `agent/`、`agent/rag/` | 面试流程、工具调用、知识检索 |
-| `agent/model_factory.py`、`agent/prompts/`、`core/config/` | 模型初始化、提示词、业务配置 |
-| `services/`、`core/`、`utils/` | 工作区、业务数据、运行状态及文件处理 |
-| `data/`、`migrations/` | 知识资料、本地数据与数据库迁移 |
-| `tests/`、`scripts/evaluation/`、`deploy/` | 测试、评估及 Linux 部署样例 |
+| `main.py` | FastAPI 应用入口、生命周期、中间件与路由注册 |
+| `database.py` | 数据库引擎、会话与事务管理 |
+| `models/` | SQLAlchemy ORM 业务表定义，包括表名、字段、主外键和关联关系，按业务拆分文件 |
+| `schemas/` | Pydantic 接口数据模型，用于请求校验和响应结构定义 |
+| `crud/` | 数据查询、新增、修改、删除与持久化 |
+| `services/` | 组织业务流程，协调数据访问、Agent 与其他服务 |
+| `routers/` | 接收 HTTP 请求、调用业务逻辑并返回响应 |
+| `agent/` | 面试 Agent、流程编排、工具调用与模型初始化 |
+| `agent/rag/` | 文档切片、向量索引与知识检索 |
+| `agent/prompts/` | 问答、面试和报告提示词 |
+| `core/`、`core/config/` | 环境配置、缓存、运行状态存储及 YAML 业务配置 |
+| `utils/` | 文件处理、日志等公共工具 |
+| `migrations/` | 数据库表结构的版本迁移 |
+| `scripts/`、`scripts/evaluation/` | 数据维护、迁移与 Agent 质量评估脚本 |
+| `tests/` | 自动化测试 |
+| `deploy/` | Linux 服务与网关部署配置样例 |
+| `data/`、`logs/` | 本地数据、上传资料及运行日志 |
+
+`models/` 定义表结构，实际业务数据保存在数据库中。接口通常由 `routers/` 接收请求，经 `schemas/` 校验后调用 `services/` 处理业务，再通过 `crud/` 访问数据。
 
 ## 核心接口
 
