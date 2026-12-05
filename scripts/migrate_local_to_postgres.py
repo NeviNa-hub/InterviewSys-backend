@@ -19,9 +19,16 @@ from sqlalchemy import select, text
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from infrastructure.database import LegacyInterviewRecord, PlatformUser, init_platform_database, platform_session
+from database import (
+    init_platform_database,
+    platform_session,
+)
+from models import (
+    LegacyInterviewRecord,
+    PlatformUser,
+)
 from services.platform_service import fallback_role_for_email
-from services.workspace_repository import save_workspace
+from crud.workspace import save_workspace
 from utils.path_tool import get_abs_path
 from utils.user_history_store import load_user_state
 

@@ -1,4 +1,4 @@
-from rag.hybrid_retriever import metadata_allowed
+from agent.rag.hybrid_retriever import metadata_allowed
 from services.platform_service import can_access_agent_run
 
 

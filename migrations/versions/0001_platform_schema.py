@@ -2,7 +2,9 @@
 
 from alembic import op
 
-from infrastructure.database import Base
+from models import (
+    Base,
+)
 
 revision = "0001_platform_schema"
 down_revision = None

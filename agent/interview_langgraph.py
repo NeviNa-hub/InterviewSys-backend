@@ -11,7 +11,7 @@ from agent.interview_multi_agent import MultiAgentInterviewCoordinator
 from agent.interview_policy import InterviewDecision, InterviewPolicy
 from agent.interview_role_manager import InterviewRoleManager
 from agent.interview_state_machine import InterviewStateMachine
-from infrastructure.run_store import agent_run_store
+from core.run_store import agent_run_store
 from utils.logger_handler import logger
 
 

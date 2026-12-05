@@ -5,14 +5,16 @@ from typing import Any
 
 from sqlalchemy import delete, select
 
-from infrastructure.database import (
+from database import (
+    json_safe,
+    platform_database_enabled,
+    platform_session,
+)
+from models import (
     Conversation,
     Message,
     WorkspaceProject,
     WorkspaceSnapshot,
-    json_safe,
-    platform_database_enabled,
-    platform_session,
 )
 from services.platform_service import ensure_platform_user
 from utils.user_history_store import load_user_state, normalize_workspace_state, save_user_state

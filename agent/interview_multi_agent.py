@@ -11,7 +11,7 @@ from langchain_core.prompts import PromptTemplate
 from agent.interview_policy import InterviewDecision, InterviewPolicy
 from agent.interview_role_manager import InterviewRoleManager
 from agent.interview_state_machine import InterviewStateMachine
-from model.factory import chat_model
+from agent.model_factory import chat_model
 from utils.logger_handler import logger
 from utils.prompt_loader import load_report_prompts
 

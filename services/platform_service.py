@@ -7,7 +7,12 @@ from typing import Any
 
 from sqlalchemy import func, select
 
-from infrastructure.database import (
+from database import (
+    init_platform_database,
+    platform_database_enabled,
+    platform_session,
+)
+from models import (
     AgentRun,
     AgentRunEvent,
     EvaluationResult,
@@ -21,11 +26,8 @@ from infrastructure.database import (
     PromptVersion,
     Organization,
     PlatformUser,
-    init_platform_database,
-    platform_database_enabled,
-    platform_session,
 )
-from infrastructure.run_store import agent_run_store
+from core.run_store import agent_run_store
 
 
 ROLES = {"candidate", "interviewer", "admin"}

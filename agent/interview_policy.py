@@ -7,7 +7,7 @@ from typing import List, Sequence
 from langchain_core.output_parsers import StrOutputParser
 from langchain_core.prompts import PromptTemplate
 
-from model.factory import chat_model
+from agent.model_factory import chat_model
 from utils.logger_handler import logger
 
 

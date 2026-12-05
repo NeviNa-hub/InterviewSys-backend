@@ -1,0 +1,4 @@
+main_prompt_path: agent/prompts/interviewer_prompt.txt
+main2_prompt_path: agent/prompts/interview_assistant_prompt.txt
+rag_summarize_prompt_path: agent/prompts/rag_summarize.txt
+report_prompt_path: agent/prompts/report_prompt.txt

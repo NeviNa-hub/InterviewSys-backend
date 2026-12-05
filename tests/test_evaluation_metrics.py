@@ -1,4 +1,4 @@
-from evaluation.metrics import accuracy, citation_precision, question_diversity, recall_at_k, reciprocal_rank, repetition_rate
+from scripts.evaluation.metrics import accuracy, citation_precision, question_diversity, recall_at_k, reciprocal_rank, repetition_rate
 
 
 def test_routing_accuracy():

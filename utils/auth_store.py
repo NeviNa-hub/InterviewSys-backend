@@ -7,9 +7,11 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from utils.path_tool import get_abs_path
-from infrastructure.cache import response_cache
-from infrastructure.database import platform_database_enabled
-from infrastructure.settings import platform_settings
+from core.cache import response_cache
+from database import (
+    platform_database_enabled,
+)
+from core.settings import platform_settings
 
 
 DB_PATH = get_abs_path("data/app.db")
@@ -88,7 +90,7 @@ def create_user(email: str, display_name: str, password: str) -> dict[str, Any]:
     created_at = datetime.now().isoformat()
 
     if platform_database_enabled():
-        from infrastructure.postgres_auth import create_user as pg_create_user
+        from crud.auth import create_user as pg_create_user
 
         return pg_create_user(normalized_email, normalized_name, password_hash, salt)
 
@@ -117,7 +119,7 @@ def verify_user(email: str, password: str) -> dict[str, Any] | None:
     # 登录校验：根据邮箱查用户，再重新计算输入密码的哈希做比对。
     normalized_email = (email or "").strip().lower()
     if platform_database_enabled():
-        from infrastructure.postgres_auth import find_user_by_email
+        from crud.auth import find_user_by_email
 
         row = find_user_by_email(normalized_email)
         if not row:
@@ -150,7 +152,7 @@ def create_session(user_id: int) -> str:
     now = datetime.now()
     expires_at = (now + timedelta(days=SESSION_EXPIRE_DAYS)).isoformat()
     if platform_database_enabled():
-        from infrastructure.postgres_auth import create_session as pg_create_session
+        from crud.auth import create_session as pg_create_session
 
         pg_create_session(user_id, token, datetime.fromisoformat(expires_at))
         return token
@@ -173,7 +175,7 @@ def delete_session(token: str) -> None:
     if response_cache.redis_enabled:
         response_cache.delete(_session_cache_key(token))
     if platform_database_enabled():
-        from infrastructure.postgres_auth import delete_session as pg_delete_session
+        from crud.auth import delete_session as pg_delete_session
 
         pg_delete_session(token)
         return
@@ -194,7 +196,7 @@ def get_user_by_session(token: str) -> dict[str, Any] | None:
         if isinstance(cached, dict):
             return cached
     if platform_database_enabled():
-        from infrastructure.postgres_auth import get_user_by_session as pg_get_user_by_session
+        from crud.auth import get_user_by_session as pg_get_user_by_session
 
         user = pg_get_user_by_session(token)
     else:
@@ -238,7 +240,7 @@ def create_interview_record(
     # 把一轮面试结果落成历史记录，供历史列表/恢复/下载使用。
     now = datetime.now().isoformat()
     if platform_database_enabled():
-        from infrastructure.postgres_auth import create_interview_record as pg_create_interview_record
+        from crud.auth import create_interview_record as pg_create_interview_record
 
         return pg_create_interview_record(
             user_id=user_id,
@@ -290,7 +292,7 @@ def update_interview_record(record_id: int, user_id: int, **payload: Any) -> boo
     if not updates:
         return False
     if platform_database_enabled():
-        from infrastructure.postgres_auth import update_interview_record as pg_update_interview_record
+        from crud.auth import update_interview_record as pg_update_interview_record
 
         return pg_update_interview_record(record_id, user_id, **updates)
     now = datetime.now().isoformat()
@@ -310,7 +312,7 @@ def update_interview_record(record_id: int, user_id: int, **payload: Any) -> boo
 def list_interview_records(user_id: int) -> list[dict[str, Any]]:
     # 返回历史列表页需要的摘要数据。
     if platform_database_enabled():
-        from infrastructure.postgres_auth import list_interview_records as pg_list_interview_records
+        from crud.auth import list_interview_records as pg_list_interview_records
 
         return pg_list_interview_records(user_id)
     with _get_connection() as conn:
@@ -375,7 +377,7 @@ def list_interview_records_page(
     page = max(1, int(page))
     page_size = max(1, min(100, int(page_size)))
     if platform_database_enabled():
-        from infrastructure.postgres_auth import list_interview_records_page as pg_list_interview_records_page
+        from crud.auth import list_interview_records_page as pg_list_interview_records_page
 
         return pg_list_interview_records_page(user_id, page, page_size, keyword=keyword)
     offset = (page - 1) * page_size
@@ -422,7 +424,7 @@ def list_interview_records_page(
 def get_interview_record(user_id: int, record_id: int) -> dict[str, Any] | None:
     # 返回单条完整记录，给历史详情和恢复逻辑使用。
     if platform_database_enabled():
-        from infrastructure.postgres_auth import get_interview_record as pg_get_interview_record
+        from crud.auth import get_interview_record as pg_get_interview_record
 
         return pg_get_interview_record(user_id, record_id)
     with _get_connection() as conn:

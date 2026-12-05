@@ -6,7 +6,7 @@ import threading
 import time
 from typing import Any
 
-from infrastructure.settings import platform_settings
+from core.settings import platform_settings
 
 try:
     # redis 是可选依赖：未安装时仅使用进程内缓存。

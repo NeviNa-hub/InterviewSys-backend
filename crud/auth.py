@@ -6,7 +6,14 @@ from typing import Any
 
 from sqlalchemy import and_, delete, func, or_, select
 
-from infrastructure.database import LegacyInterviewRecord, PlatformUser, UserSession, platform_session
+from database import (
+    platform_session,
+)
+from models import (
+    LegacyInterviewRecord,
+    PlatformUser,
+    UserSession,
+)
 from services.platform_service import fallback_role_for_email
 
 

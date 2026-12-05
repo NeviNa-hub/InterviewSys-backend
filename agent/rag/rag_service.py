@@ -7,14 +7,14 @@ from langchain_core.documents import Document
 from langchain_core.output_parsers import StrOutputParser
 from langchain_core.prompts import PromptTemplate
 
-from model.factory import chat_model
-from rag.query_optimizer import QueryOptimizer
-from rag.rerank_service import RerankService
-from rag.self_rag import SelfRAGRouter
+from agent.model_factory import chat_model
+from agent.rag.query_optimizer import QueryOptimizer
+from agent.rag.rerank_service import RerankService
+from agent.rag.self_rag import SelfRAGRouter
 from utils.config_handler import chroma_conf, rag_conf
 from utils.prompt_loader import load_rag_prompts
-from rag.vector_store import VectorStoreService
-from rag.hybrid_retriever import HybridRetriever
+from agent.rag.vector_store import VectorStoreService
+from agent.rag.hybrid_retriever import HybridRetriever
 
 
 def print_prompt(prompt):

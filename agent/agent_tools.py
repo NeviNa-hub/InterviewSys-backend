@@ -32,7 +32,7 @@ def tool_tenant_context(context: dict | None):
 def _get_rag_service():
     global _rag_service
     if _rag_service is None:
-        from rag.rag_service import RagSummarizeService
+        from agent.rag.rag_service import RagSummarizeService
 
         _rag_service = RagSummarizeService()
     return _rag_service

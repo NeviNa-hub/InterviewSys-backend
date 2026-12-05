@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Any, Sequence
 
 from agent.interview_role_manager import InterviewRoleManager
-from rag.hybrid_retriever import tokenize
+from agent.rag.hybrid_retriever import tokenize
 
 
 class InterviewPlanner:

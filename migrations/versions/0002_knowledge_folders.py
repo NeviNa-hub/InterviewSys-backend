@@ -1,6 +1,8 @@
 """Create the folder catalog; existing documents belong to the default folder."""
 from alembic import op
-from infrastructure.database import KnowledgeFolder
+from models import (
+    KnowledgeFolder,
+)
 
 revision = "0002_knowledge_folders"
 down_revision = "0001_platform_schema"

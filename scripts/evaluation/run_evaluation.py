@@ -5,7 +5,7 @@ import json
 import os
 from pathlib import Path
 
-from evaluation.metrics import accuracy, question_diversity, repetition_rate
+from scripts.evaluation.metrics import accuracy, question_diversity, repetition_rate
 
 
 DATASET_PATH = Path(__file__).parent / "datasets" / "interview_eval.json"
@@ -43,7 +43,8 @@ def evaluate() -> dict:
 
 def persist_results(metrics: dict) -> None:
     """Persist numeric metrics for the administrator dashboard when enabled."""
-    from infrastructure.database import EvaluationResult, platform_database_enabled, platform_session
+    from models import EvaluationResult
+    from database import platform_database_enabled, platform_session
 
     if not platform_database_enabled():
         return

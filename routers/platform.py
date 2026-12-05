@@ -1,21 +1,24 @@
 """RBAC-protected interviewer and administrator APIs."""
+
 from __future__ import annotations
-
-from typing import Any, Callable
-
 from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel, Field
-
-from infrastructure.run_store import agent_run_store
+from core.run_store import agent_run_store
+from schemas.platform import (
+    InterviewTemplatePayload,
+    OrganizationPayload,
+    PromptVersionPayload,
+    QuestionBankPayload,
+    RolePayload,
+)
 from services.platform_service import (
     can_access_agent_run,
     create_interview_template,
     create_organization,
-    create_question_bank_item,
     create_prompt_version,
+    create_question_bank_item,
     dashboard_summary,
-    get_interview_template_profile,
     ensure_platform_user,
+    get_interview_template_profile,
     list_agent_runs,
     list_business_configuration,
     list_evaluation_metrics,
@@ -26,40 +29,7 @@ from services.platform_service import (
     platform_chart_data,
     update_user_role,
 )
-
-
-class OrganizationPayload(BaseModel):
-    name: str = Field(min_length=1, max_length=120)
-
-
-class RolePayload(BaseModel):
-    role: str
-    organization_id: int | None = None
-
-
-class InterviewTemplatePayload(BaseModel):
-    name: str = Field(min_length=1, max_length=120)
-    role_name: str = Field(min_length=1, max_length=120)
-    difficulty: str = "medium"
-    question_count: int = Field(default=8, ge=1, le=20)
-    dimensions: list[dict[str, Any]] = Field(default_factory=list)
-    rubric: dict[str, Any] = Field(default_factory=dict)
-
-
-class QuestionBankPayload(BaseModel):
-    role_name: str = Field(min_length=1, max_length=120)
-    dimension: str = Field(min_length=1, max_length=120)
-    difficulty: str = "medium"
-    question_text: str = Field(min_length=1)
-    reference_answer: str = ""
-
-
-class PromptVersionPayload(BaseModel):
-    prompt_key: str = Field(min_length=1, max_length=100)
-    version: str = Field(min_length=1, max_length=40)
-    content: str = Field(min_length=1)
-    is_active: bool = False
-
+from typing import Any, Callable
 
 def paginate_payload(items: list[Any], page: int, page_size: int) -> dict[str, Any]:
     """在服务端切片并返回统一的分页元数据（列表本身最多 200 条）。"""

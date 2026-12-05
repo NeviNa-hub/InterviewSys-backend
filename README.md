@@ -14,12 +14,16 @@
 
 | 路径 | 职责 |
 |---|---|
-| `main.py`、`routers/` | 应用入口、工作台与管理后台接口 |
-| `agent/`、`rag/` | 面试流程、工具调用、知识检索 |
-| `model/`、`prompts/`、`config/` | 模型初始化、提示词、业务配置 |
-| `services/`、`infrastructure/`、`utils/` | 工作区、业务数据、运行状态及文件处理 |
+| `main.py` | 应用入口、生命周期、中间件与路由注册 |
+| `routers/` | 认证、工作区、问答、面试、历史记录、知识库与管理后台接口 |
+| `schemas/` | 工作台 API 请求校验模型 |
+| `database.py`、`models/` | 数据库会话；按认证、工作区、面试、知识库、配置和观测拆分表模型 |
+| `crud/` | 认证记录与工作区状态读取、持久化 |
+| `agent/`、`agent/rag/` | 面试流程、工具调用、知识检索 |
+| `agent/model_factory.py`、`agent/prompts/`、`core/config/` | 模型初始化、提示词、业务配置 |
+| `services/`、`core/`、`utils/` | 工作区、业务数据、运行状态及文件处理 |
 | `data/`、`migrations/` | 知识资料、本地数据与数据库迁移 |
-| `tests/`、`evaluation/`、`deploy/` | 测试、评估及 Linux 部署样例 |
+| `tests/`、`scripts/evaluation/`、`deploy/` | 测试、评估及 Linux 部署样例 |
 
 ## 核心接口
 

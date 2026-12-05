@@ -23,9 +23,9 @@ from agent.interview_langgraph import LangGraphInterviewCoordinator
 from agent.interview_policy import InterviewPolicy
 from agent.interview_role_manager import InterviewRoleManager
 from agent.interview_state_machine import InterviewStateMachine
-from model.factory import chat_model
+from agent.model_factory import chat_model
 from utils.prompt_loader import load_system_prompts2
-from infrastructure.settings import platform_settings
+from core.settings import platform_settings
 
 
 class ToolCallingQAAgent:
@@ -232,7 +232,7 @@ class InterviewAssistantService:
     def rag_service(self):
         # RAG 服务采用懒加载：只有真正需要知识库检索时才初始化。
         if self._rag_service is None:
-            from rag.rag_service import RagSummarizeService
+            from agent.rag.rag_service import RagSummarizeService
 
             self._rag_service = RagSummarizeService()
         return self._rag_service

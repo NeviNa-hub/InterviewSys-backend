@@ -7,7 +7,7 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from infrastructure.settings import platform_settings
+from core.settings import platform_settings
 
 try:
     import redis
@@ -136,7 +136,8 @@ class AgentRunStore:
     @staticmethod
     def _persist_create(state: dict[str, Any]) -> None:
         try:
-            from infrastructure.database import AgentRun, platform_database_enabled, platform_session
+            from models import AgentRun
+            from database import platform_database_enabled, platform_session
 
             if not platform_database_enabled():
                 return
@@ -158,7 +159,8 @@ class AgentRunStore:
     @staticmethod
     def _persist_event(state: dict[str, Any], event: dict[str, Any]) -> None:
         try:
-            from infrastructure.database import AgentRun, AgentRunEvent, platform_database_enabled, platform_session
+            from models import AgentRun, AgentRunEvent
+            from database import platform_database_enabled, platform_session
 
             if not platform_database_enabled():
                 return
@@ -189,7 +191,8 @@ class AgentRunStore:
     @staticmethod
     def _persist_status(state: dict[str, Any]) -> None:
         try:
-            from infrastructure.database import AgentRun, platform_database_enabled, platform_session
+            from models import AgentRun
+            from database import platform_database_enabled, platform_session
 
             if not platform_database_enabled():
                 return
@@ -207,7 +210,8 @@ class AgentRunStore:
         try:
             from sqlalchemy import select
 
-            from infrastructure.database import AgentRun, AgentRunEvent, platform_database_enabled, platform_session
+            from models import AgentRun, AgentRunEvent
+            from database import platform_database_enabled, platform_session
 
             if not platform_database_enabled():
                 return None

@@ -7,12 +7,12 @@ from langchain_chroma import Chroma
 from langchain_core.documents import Document
 from chromadb.config import Settings
 from utils.config_handler import chroma_conf
-from model.factory import embed_model
+from agent.model_factory import embed_model
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from utils.path_tool import get_abs_path
 from utils.file_handler import docx_loader, get_file_md5_hex, listdir_with_allowed_type, md_loader, pdf_loader, txt_loader
 from utils.logger_handler import logger
-from rag.hybrid_retriever import metadata_allowed
+from agent.rag.hybrid_retriever import metadata_allowed
 
 
 logging.getLogger("chromadb.telemetry").setLevel(logging.CRITICAL)

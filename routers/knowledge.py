@@ -1,24 +1,31 @@
 from contextlib import contextmanager
-from functools import lru_cache
-from pathlib import Path
-from uuid import uuid4
-
-from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    HTTPException,
+    Request,
+    UploadFile,
+)
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, Field
+from functools import lru_cache
+from database import (
+    platform_database_enabled,
+    platform_session,
+)
+from models import (
+    KnowledgeDocument,
+    KnowledgeFolder,
+)
+from core.settings import platform_settings
+from pathlib import Path
+from schemas.knowledge import FolderInput
+from services.platform_service import ensure_platform_user
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
-
-from infrastructure.database import KnowledgeDocument, KnowledgeFolder, platform_database_enabled, platform_session
-from infrastructure.settings import platform_settings
-from services.platform_service import ensure_platform_user
 from utils.file_handler import extract_text_from_file, get_file_md5_hex
 from utils.path_tool import get_abs_path
-
-
-class FolderInput(BaseModel):
-    name: str = Field(min_length=1, max_length=120)
-
+from uuid import uuid4
 
 @lru_cache
 def local_engine():
@@ -111,7 +118,7 @@ def make_knowledge_router(current_user):
 
     @router.post("/import")
     def upload(folder: int = 0, files: list[UploadFile] = File(...), account=Depends(actor)):
-        from rag.vector_store import VectorStoreService
+        from agent.rag.vector_store import VectorStoreService
         owner, email, profile = account
         root = Path(get_abs_path("data/uploaded_knowledge"))
         store = VectorStoreService()
@@ -162,7 +169,7 @@ def make_knowledge_router(current_user):
 
     @router.delete("/files/{key}")
     def delete_file(key: int, account=Depends(actor)):
-        from rag.vector_store import VectorStoreService
+        from agent.rag.vector_store import VectorStoreService
         with catalog() as db:
             doc = owned(db, KnowledgeDocument, key, account[0])
             meta = doc.metadata_json or {}
